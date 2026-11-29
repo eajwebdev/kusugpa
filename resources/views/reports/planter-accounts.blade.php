@@ -348,8 +348,12 @@
                     money(v) {
                         return Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                     },
+                    // Latest crop year and its current week, unless a crop year is picked in the filters
+                    quickDefaults: @json($quickDefaults),
                     openQuick(kind = 'ca') {
-                        this.quick = { ...this.quick, kind, open: true, crop_year: this.filters.crop_year || this.quick.crop_year, planter: null, search: '', amount: '', week_no: '', date_created: today, purpose: '', saving: false, interest: '', interestEdited: false, check_no: '', rows: [{ uid: ++this.quick.uid, week_no: '', amount: '' }], manual: false };
+                        const cropYear = this.filters.crop_year || this.quickDefaults.crop_year || this.quick.crop_year;
+                        const week = cropYear === this.quickDefaults.crop_year ? this.quickDefaults.week_no : '';
+                        this.quick = { ...this.quick, kind, open: true, crop_year: cropYear, planter: null, search: '', amount: '', week_no: week, date_created: today, purpose: '', saving: false, interest: '', interestEdited: false, check_no: '', rows: [{ uid: ++this.quick.uid, week_no: week, amount: '' }], manual: false };
                         // The amount and interest are split again over the weeks unless the amounts were typed
                         if (!this.quickWatching) {
                             this.quickWatching = true;

@@ -136,6 +136,7 @@ class PlanterProfileController extends Controller
         $request->validate([
             'planter_code' => 'required|string|unique:planter_profiles,planter_code',
             'planter_name' => 'required|string|max:255',
+            'authorized_person' => 'nullable|string|max:255',
             'contact_number' => 'nullable|string|max:50',
             'address' => 'nullable|string|max:500',
             'area_location' => 'nullable|string|max:255',
@@ -143,9 +144,15 @@ class PlanterProfileController extends Controller
             'status' => 'required|in:active,inactive,suspended',
             'membership_date' => 'nullable|date',
             'notes' => 'nullable|string',
-            'crop_year' => 'nullable|string',
+            // Like 20262027: the two years, the second one after the first
+            'crop_year' => ['nullable', 'regex:/^\d{8}$/', function ($attribute, $value, $fail) {
+                if ($value && (int) substr($value, 4) !== (int) substr($value, 0, 4) + 1) {
+                    $fail('The crop year must be two consecutive years, like 20262027.');
+                }
+            }],
         ]);
 
+        $request->merge(['authorized_person' => self::cleanName($request->input('authorized_person'))]);
         $planter = PlanterProfile::create($request->all());
 
         AuditLog::log('create', 'planters', 'Created planter profile: ' . $planter->planter_name, [
@@ -165,6 +172,7 @@ class PlanterProfileController extends Controller
         $request->validate([
             'planter_code' => 'required|string|unique:planter_profiles,planter_code,' . $planter->id,
             'planter_name' => 'required|string|max:255',
+            'authorized_person' => 'nullable|string|max:255',
             'contact_number' => 'nullable|string|max:50',
             'address' => 'nullable|string|max:500',
             'area_location' => 'nullable|string|max:255',
@@ -172,19 +180,34 @@ class PlanterProfileController extends Controller
             'status' => 'required|in:active,inactive,suspended',
             'membership_date' => 'nullable|date',
             'notes' => 'nullable|string',
-            'crop_year' => 'nullable|string',
+            // Like 20262027: the two years, the second one after the first
+            'crop_year' => ['nullable', 'regex:/^\d{8}$/', function ($attribute, $value, $fail) {
+                if ($value && (int) substr($value, 4) !== (int) substr($value, 0, 4) + 1) {
+                    $fail('The crop year must be two consecutive years, like 20262027.');
+                }
+            }],
         ]);
 
         $oldStatus = $planter->status;
+        $oldAuthorized = $planter->authorized_person;
+        $request->merge(['authorized_person' => self::cleanName($request->input('authorized_person'))]);
         $planter->update($request->all());
 
         AuditLog::log('update', 'planters', 'Updated planter: ' . $planter->planter_name, [
             'planter_code' => $planter->planter_code,
             'old_status' => $oldStatus,
             'new_status' => $planter->status,
+            'authorized_person' => $oldAuthorized === $planter->authorized_person ? 'unchanged' : (($oldAuthorized ?: 'none') . ' -> ' . ($planter->authorized_person ?: 'none')),
         ]);
 
         return response()->json(['message' => 'Planter updated', 'planter' => $planter]);
+    }
+
+    /** A name in capitals with single spaces; blank is none */
+    private static function cleanName($name): ?string
+    {
+        $name = mb_strtoupper(trim(preg_replace('/\s+/', ' ', (string) $name)));
+        return $name === '' ? null : $name;
     }
 
     /**

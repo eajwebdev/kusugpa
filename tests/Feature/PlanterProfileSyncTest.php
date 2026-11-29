@@ -50,6 +50,13 @@ class PlanterProfileSyncTest extends TestCase
             $table->id();
             $table->string('planter_code')->unique();
             $table->string('planter_name');
+            $table->string('authorized_person')->nullable();
+            $table->string('contact_number')->nullable();
+            $table->string('address')->nullable();
+            $table->string('area_location')->nullable();
+            $table->decimal('total_area', 10, 2)->nullable();
+            $table->date('membership_date')->nullable();
+            $table->text('notes')->nullable();
             $table->string('status')->default('active');
             $table->string('crop_year')->nullable();
             $table->timestamps();
@@ -86,6 +93,21 @@ class PlanterProfileSyncTest extends TestCase
     private function profiles(): array
     {
         return DB::table('planter_profiles')->orderBy('planter_code')->pluck('planter_name', 'planter_code')->all();
+    }
+
+    public function test_planter_form_saves_the_authorized_person_in_capitals_and_an_8_digit_crop_year(): void
+    {
+        $base = ['planter_code' => '123', 'planter_name' => 'DELA CRUZ, JUAN', 'status' => 'active'];
+        // Crop year: 8 digits, two consecutive years
+        $this->postJson(route('planter-profiles.store'), $base + ['crop_year' => '2026-2027'])->assertStatus(422)->assertJsonValidationErrors('crop_year');
+        $this->postJson(route('planter-profiles.store'), $base + ['crop_year' => '20262028'])->assertStatus(422)->assertJsonValidationErrors('crop_year');
+
+        $this->postJson(route('planter-profiles.store'), $base + ['crop_year' => '20262027', 'authorized_person' => '  maria   dela cruz '])->assertOk();
+        $p = DB::table('planter_profiles')->first();
+        $this->assertSame('00123', $p->planter_code);
+        $this->assertSame('MARIA DELA CRUZ', $p->authorized_person);
+        $this->assertSame('DELA CRUZ, JUAN', $p->planter_name);
+        $this->assertSame('20262027', $p->crop_year);
     }
 
     public function test_consolidated_upload_adds_new_planters_to_profiles(): void

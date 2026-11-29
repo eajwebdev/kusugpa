@@ -74,7 +74,10 @@ class PlanterAccountsAppliedController extends Controller
         $canQuickLoan = $user && \App\Support\NavigationPermissions::canOpen($user, 'create-loans');
         $loanTypes = \App\Models\LoanType::orderBy('id')->get(['id', 'name']);
 
-        return view('reports.planter-accounts', compact('cropYear', 'weeks', 'planters', 'canQuickCA', 'canQuickLoan', 'loanTypes'));
+        // Quick Cash Advance / Quick Loan open on the latest crop year and its current week
+        $quickDefaults = self::quickDefaults($cropYear, $weeks);
+
+        return view('reports.planter-accounts', compact('cropYear', 'weeks', 'planters', 'canQuickCA', 'canQuickLoan', 'loanTypes', 'quickDefaults'));
     }
 
     public function pdf(Request $request)
@@ -130,5 +133,32 @@ class PlanterAccountsAppliedController extends Controller
         $filename = 'planter-accounts-applied-' . $data['crop_year'] . '-wk' . $weekLabel . '.pdf';
 
         return $request->boolean('download') ? $pdf->download($filename) : $pdf->stream($filename);
+    }
+
+    /**
+     * The latest crop year that has weeks set up, and the week whose dates cover today (else the last week
+     * that has started, else its last week)
+     */
+    private static function quickDefaults($cropYears, $weeks): array
+    {
+        $withWeeks = $weeks->pluck('crop_year')->unique();
+        $latest = collect($cropYears)->map(fn ($c) => (string) $c)->filter(fn ($c) => $withWeeks->contains($c))->sort()->last()
+            ?? collect($cropYears)->map(fn ($c) => (string) $c)->sort()->last();
+        if (!$latest) {
+            return ['crop_year' => '', 'week_no' => ''];
+        }
+
+        $today = now()->toDateString();
+        $dated = WeekNo::where('crop_year', $latest)->whereNotNull('week_start_date')->get(['week_no', 'week_start_date', 'week_end_date'])
+            ->map(fn ($w) => ['week' => (string) (int) $w->week_no, 'start' => substr((string) $w->week_start_date, 0, 10), 'end' => substr((string) ($w->week_end_date ?: $w->week_start_date), 0, 10)])
+            ->sortBy(fn ($w) => (int) $w['week']);
+        $current = $dated->first(fn ($w) => $w['start'] <= $today && $w['end'] >= $today)
+            ?? $dated->filter(fn ($w) => $w['start'] <= $today)->last();
+        $week = $current['week'] ?? $weeks->where('crop_year', $latest)->pluck('week_no')->sortBy(fn ($w) => (int) $w)->last();
+
+        // The week as the dropdown lists it ("7", or "07" when stored zero-padded)
+        $listed = $weeks->where('crop_year', $latest)->pluck('week_no')->first(fn ($w) => (int) $w === (int) $week);
+
+        return ['crop_year' => $latest, 'week_no' => (string) ($listed ?? $week ?? '')];
     }
 }

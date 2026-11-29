@@ -135,6 +135,14 @@ class PlanterDeductionsTest extends TestCase
             $table->decimal('ta_amount', 12, 2)->default(0);
             $table->timestamps();
         });
+        Schema::create('planter_profiles', function (Blueprint $table) {
+            $table->id();
+            $table->string('planter_code')->unique();
+            $table->string('planter_name');
+            $table->string('authorized_person')->nullable();
+            $table->string('status')->default('active');
+            $table->timestamps();
+        });
 
         foreach ([
             '2026_05_10_093216_create_loans_table.php',
@@ -755,6 +763,37 @@ class PlanterDeductionsTest extends TestCase
         $old = DB::table('voucher_batches')->insertGetId(['crop_year' => '20262027', 'week_from' => 4, 'week_to' => 4, 'created_at' => now(), 'updated_at' => now()]);
         DB::table('voucher_batch_items')->insert(['voucher_batch_id' => $old, 'crop_year' => '20262027', 'week_from' => 4, 'week_to' => 4, 'planter_code' => '00456', 'planter_name' => 'ABATAYO, EDDIE', 'net_paid' => 0, 'created_at' => now(), 'updated_at' => now()]);
         $this->postJson(route('voucher.batches.store'), $week4)->assertCreated()->assertJsonPath('batch.vouchers', 2)->assertJsonPath('skipped', 1);
+    }
+
+    public function test_planter_profile_authorized_person_prints_on_the_voucher(): void
+    {
+        $this->buyAtWeek('4');
+        // Code without leading zeros on the profile: still the same planter (00123)
+        DB::table('planter_profiles')->insert(['planter_code' => '123', 'planter_name' => 'DELA CRUZ, JUAN', 'authorized_person' => 'Maria Dela Cruz']);
+        $batch = $this->postJson(route('voucher.batches.store'), ['crop_year' => '20262027', 'bought_week' => 4])->assertCreated()->json('batch.id');
+        $item = $this->getJson(route('voucher.batches.show', $batch))->assertOk()
+            ->assertJsonPath('items.0.authorized_person', 'Maria Dela Cruz')
+            ->assertJsonPath('items.0.receiver_name', '')
+            ->json('items.0.id');
+
+        // No receiver on the voucher: the profile's authorized person is the payee; the planter's name stays as it is
+        $data = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]);
+        $this->assertSame('DELA CRUZ, JUAN', $data['summaryData'][0]['planter_name']);
+        $html = view('pdf.voucher', $data)->render();
+        $this->assertStringContainsString('MARIA DELA CRUZ', $html);
+        $this->assertStringNotContainsString('DELA CRUZ, JUAN', $html);
+
+        // A receiver set on the voucher itself wins over the profile
+        $this->patchJson(route('voucher.batches.receiver', [$batch, $item]), ['receiver_name' => 'Edwin Abril'])->assertOk();
+        $html = view('pdf.voucher', $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]))->render();
+        $this->assertStringContainsString('EDWIN ABRIL', $html);
+        $this->assertStringNotContainsString('MARIA DELA CRUZ', $html);
+
+        // No authorized person: the planter receives
+        $this->patchJson(route('voucher.batches.receiver', [$batch, $item]), ['receiver_name' => ''])->assertOk();
+        DB::table('planter_profiles')->update(['authorized_person' => null]);
+        $html = view('pdf.voucher', $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]))->render();
+        $this->assertStringContainsString('DELA CRUZ, JUAN', $html);
     }
 
     public function test_group_voucher_prints_the_authorized_receiver_in_place_of_the_planter(): void

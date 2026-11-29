@@ -298,6 +298,9 @@
                                         <span x-show="v.receiver_name" class="block text-[11px] text-[#087A3D] dark:text-[#52C97E]">
                                             <i class="fas fa-user-check mr-1" aria-hidden="true"></i>Voucher prints <b x-text="v.receiver_name"></b>
                                         </span>
+                                        <span x-show="!v.receiver_name && v.authorized_person" class="block text-[11px] text-[#087A3D] dark:text-[#52C97E]">
+                                            <i class="fas fa-id-card mr-1" aria-hidden="true"></i>Voucher prints <b x-text="v.authorized_person"></b> (planter profile)
+                                        </span>
                                     </td>
                                     <td x-show="current && current.bought_week" class="py-2 pr-3 text-center whitespace-nowrap" x-text="v.quedan_count || '-'"></td>
                                     <td x-show="current && current.bought_week" class="py-2 pr-3 text-[#52705F] dark:text-[#8AA895]">
@@ -311,7 +314,7 @@
                                         <div class="flex items-center gap-1.5">
                                             <input type="text" x-model="v.draft" maxlength="255"
                                                 @keydown.enter.prevent="saveReceiver(v)"
-                                                class="kp-input w-full py-1 text-xs" placeholder="Planter receives (leave blank)">
+                                                class="kp-input w-full py-1 text-xs" :placeholder="v.authorized_person ? v.authorized_person + ' (from planter profile)' : 'Planter receives (leave blank)'">
                                             <button type="button" @click="saveReceiver(v)" title="Save authorized receiver"
                                                 x-show="(v.draft || '').trim() !== (v.receiver_name || '')"
                                                 :disabled="v.saving"

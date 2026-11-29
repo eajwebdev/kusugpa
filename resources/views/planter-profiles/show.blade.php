@@ -296,6 +296,10 @@
                             <dd class="font-mono font-semibold" style="color: var(--kp-text)">{{ $planter->planter_code }}</dd>
                         </div>
                         <div class="flex justify-between items-start gap-2 py-1 border-b" style="border-color: var(--kp-border)">
+                            <dt class="font-medium" style="color: var(--kp-faint)" title="Printed on the Check Vouchers in place of the planter's name">Authorized Person</dt>
+                            <dd class="font-medium text-right" style="color: var(--kp-text)">{{ $planter->authorized_person ?: '— (planter receives)' }}</dd>
+                        </div>
+                        <div class="flex justify-between items-start gap-2 py-1 border-b" style="border-color: var(--kp-border)">
                             <dt class="font-medium" style="color: var(--kp-faint)">Contact</dt>
                             <dd class="font-medium text-right" style="color: var(--kp-text)">{{ $planter->contact_number ?: '—' }}</dd>
                         </div>

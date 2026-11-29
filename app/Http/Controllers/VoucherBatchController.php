@@ -150,8 +150,12 @@ class VoucherBatchController extends Controller
         return response()->json([
             'batch' => $this->batchRow($this->withTotals($batch)),
             // Planter, then week and generation order: one row per voucher
-            'items' => $batch->items()->orderBy('planter_name')->orderBy('quedan_week')->orderBy('id')->get()
-                ->map(fn (VoucherBatchItem $i) => [
+            'items' => (function () use ($batch) {
+                $items = $batch->items()->orderBy('planter_name')->orderBy('quedan_week')->orderBy('id')->get();
+                // Set on the planter profile: printed when no receiver is set on the voucher
+                $authorized = \App\Models\PlanterProfile::authorizedPersons($items->pluck('planter_code'));
+                return $items->map(fn (VoucherBatchItem $i) => [
+                    'authorized_person' => $authorized[\App\Services\PlanterProfileSync::key($i->planter_code)] ?? null,
                     'id' => $i->id,
                     'planter_code' => $i->planter_code,
                     'planter_name' => $i->planter_name,
@@ -161,7 +165,8 @@ class VoucherBatchController extends Controller
                     'molasses_count' => (int) $i->molasses_count,
                     'net_paid' => $i->net_paid,
                     'receiver_name' => (string) $i->receiver_name,
-                ]),
+                ]);
+            })(),
         ]);
     }
 
