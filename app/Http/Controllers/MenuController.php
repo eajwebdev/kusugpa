@@ -459,6 +459,16 @@ private function voucherRecords(Request $request): array
         $summaryData = $summaryData->sortBy(fn ($r) => mb_strtoupper(trim((string) $r['planter_name'])))->values();
     }
 
+    // The planter profile's authorized person receives the voucher unless one was set on the voucher itself
+    $authorized = PlanterProfile::authorizedPersons($summaryData->pluck('planter_code'));
+    foreach ($summaryData as $record) {
+        $code = (string) $record['planter_code'];
+        $name = $authorized[PlanterProfileSync::key($code)] ?? null;
+        if ($name !== null && !$receivers->has((string) ($record['voucher_key'] ?? '')) && !$receivers->has($code)) {
+            $receivers->put($code, $name);
+        }
+    }
+
     return [$summaryData, $receivers, ['crop_year' => $cropYear, 'week_from' => $weekFrom, 'week_to' => $weekTo, 'bought_week' => $boughtWeek, 'planters' => $planterNames, 'batch' => $batch ?? null]];
 }
 

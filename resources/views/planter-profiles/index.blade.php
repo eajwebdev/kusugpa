@@ -117,6 +117,9 @@
                                         class="font-medium hover:underline"
                                         style="color: var(--kp-emerald)"
                                         x-text="planter.planter_name"></a>
+                                    <span x-show="planter.authorized_person" class="block text-[11px]" style="color: var(--kp-muted)">
+                                        <i class="fas fa-user-check mr-1" aria-hidden="true"></i>Authorized: <span x-text="planter.authorized_person"></span>
+                                    </span>
                                 </td>
                                 <td style="color: var(--kp-muted)" x-text="planter.contact_number || '—'"></td>
                                 <td style="color: var(--kp-muted)" x-text="planter.area_location || '—'"></td>
@@ -203,6 +206,11 @@
                         </div>
                     </div>
                     <div>
+                        <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Authorized Person</label>
+                        <input type="text" x-model="form.authorized_person" @input="form.authorized_person = $event.target.value.toUpperCase()" maxlength="255" placeholder="Leave blank if the planter receives the voucher" class="kp-input w-full uppercase">
+                        <p class="text-[11px] mt-1" style="color: var(--kp-faint)">Printed on the planter's Check Vouchers in place of the planter's name. The planter's name is not changed.</p>
+                    </div>
+                    <div>
                         <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Contact Number</label>
                         <input type="text" x-model="form.contact_number" placeholder="e.g. 0917-123-4567" class="kp-input w-full">
                     </div>
@@ -235,7 +243,8 @@
                         </div>
                         <div>
                             <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Crop Year</label>
-                            <input type="text" x-model="form.crop_year" placeholder="2023-2024" class="kp-input w-full">
+                            <input type="text" x-model="form.crop_year" @input="form.crop_year = $event.target.value.replace(/\D/g, '').slice(0, 8)"
+                                inputmode="numeric" maxlength="8" pattern="\d{8}" title="8 digits, like 20262027" placeholder="20262027" class="kp-input w-full">
                         </div>
                     </div>
                     <div>
@@ -270,6 +279,7 @@
                     form: {
                         planter_code: '',
                         planter_name: '',
+                        authorized_person: '',
                         contact_number: '',
                         address: '',
                         area_location: '',
@@ -316,6 +326,7 @@
                         this.form = {
                             planter_code: '',
                             planter_name: '',
+                            authorized_person: '',
                             contact_number: '',
                             address: '',
                             area_location: '',
@@ -330,7 +341,8 @@
                     editPlanter(planter) {
                         this.editingPlanter = planter;
                         this.form = {
-                            ...planter
+                            ...planter,
+                            authorized_person: planter.authorized_person || ''
                         };
                         this.showModal = true;
                     },
