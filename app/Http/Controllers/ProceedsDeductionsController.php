@@ -222,7 +222,7 @@ class ProceedsDeductionsController extends Controller
             $sum['molasses'] += round($p['molasses_gross'], 2);
             $sum['liens'] += round($p['quedanTotalLiens'] + $p['molasses_liens'], 2);
             $sum['insurance'] += round($p['quedanTotalInsurance'], 2);
-            // Same as the voucher's M row: MT x 200.00 + 30.00 doc stamp
+            // Same as the voucher's M row: MT x 150.00 + 30.00 doc stamp
             $sum['handling'] += $hasMolasses ? round($p['molasses_insurance'], 2) : 0;
             $sum['tax'] += round($p['quedanTotalTax'], 2) + round($p['molasses_tax'], 2);
             $sum['service'] += round($p['quedanTotalServiceCharge'] - $additional, 2) + round($p['molasses_service'], 2);

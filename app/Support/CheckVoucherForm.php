@@ -13,11 +13,12 @@ use Carbon\CarbonInterface;
  * voucher, so the values land where the old dot-matrix program printed them:
  *
  *  row  0  date                                  row 17  T O T A L >>>>>> and the totals
- *  row  1  payee                                 rows 18-20  loan / cash advance / others account
+ *  row  1  planter (always the planter's name)   rows 18-20  loan / cash advance / others account
  *  row  1.75 WEEK NO.                            row 23  fuel payment (and the accounts taken off)
  *  row  3  QUEDAN & MOLASSES LIQUIDATION ...     row 24  N E T  P R O C E E D S
  *  rows 6-7 column headings                      row 26  net proceeds
- *  rows 9-16 A, B, D, M and T (trucking)         rows 32-36 the check: week, date, payee, amount, amount in words
+ *  rows 9-16 A, B, D, M and T (trucking)         rows 32-36 the check: week, date, payee (the authorized receiver
+ *                                                when set), amount, amount in words
  */
 class CheckVoucherForm
 {
@@ -40,6 +41,8 @@ class CheckVoucherForm
      */
     public static function lines(array $p, array $record, string $payee, CarbonInterface $date): array
     {
+        // The voucher (top) is always the planter's; only the check (bottom) is made out to the authorized receiver
+        $planter = mb_strtoupper(trim(preg_replace('/\s+/', ' ', (string) ($record['planter_name'] ?? '')))) ?: mb_strtoupper(trim($payee));
         $payee = mb_strtoupper(trim(preg_replace('/\s+/', ' ', $payee)));
         $week = (string) ($record['bought_week'] ?? $record['quedan_week'] ?? preg_replace('/^\D+/', '', (string) ($record['week_no'] ?? '')));
         $weekEnd = !empty($record['week_end_date']) ? date('m-d-Y', strtotime($record['week_end_date'])) : '';
@@ -51,7 +54,7 @@ class CheckVoucherForm
 
         // Heading
         $line(0)->at(70, $date->format('m-d-Y'));
-        $line(1)->at(15, $payee);
+        $line(1)->at(15, $planter);
         $line(1.75)->at(31, 'WEEK NO.')->to(42, $week);
         $line(3)->at(11, 'QUEDAN & MOLASSES LIQUIDATION WEEK ENDING : ' . $weekEnd);
         $line(6)->at(0, 'DOC.')->at(6, 'QTY. IN')->at(27, 'GROSS')->at(37, 'QUEDAN')->at(45, 'SERVICE')->at(53, 'INSURANCE')

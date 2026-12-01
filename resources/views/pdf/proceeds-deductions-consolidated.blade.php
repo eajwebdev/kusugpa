@@ -222,7 +222,7 @@
         <tr>
             <td class="in1">SERVICE CHARGE</td>
             <td>: SUGAR</td>
-            <td>8.00/LKG (+7.00/TON, TRANS CODE 06/08/25/36/38)</td>
+            <td>{{ number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) }}/LKG (+7.00/TON, TRANS CODE 06/08/25/36/38)</td>
         </tr>
         <tr>
             <td></td>

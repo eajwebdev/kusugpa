@@ -34,6 +34,17 @@ class CheckVoucherFormTest extends TestCase
         return $pos;
     }
 
+    public function test_authorized_receiver_is_on_the_check_only(): void
+    {
+        $record = ['planter_code' => '00001', 'planter_name' => 'AVILA, ROBERT', 'bought_week' => 2, 'week_end_date' => '2026-10-12', 'sugar_lkg' => 1, 'quedan_b_lkg' => 1, 'quedan_b_price' => 2582];
+        $lines = collect(CheckVoucherForm::lines(PlanterProceeds::compute($record), $record, 'Maria Avila', Carbon::parse('2026-10-16')))
+            ->mapWithKeys(fn ($l) => [(string) $l['row'] => $l['text']])->all();
+
+        $this->assertSame(15, $this->col($lines['1'], 'AVILA, ROBERT'));
+        $this->assertStringNotContainsString('MARIA AVILA', $lines['1']);
+        $this->assertSame(19, $this->col($lines['34'], 'MARIA AVILA'));
+    }
+
     public function test_heading_values_are_on_their_columns(): void
     {
         $l = $this->lines();
@@ -47,7 +58,8 @@ class CheckVoucherFormTest extends TestCase
     public function test_amounts_are_right_aligned_on_their_columns(): void
     {
         $b = $this->lines()['11'];
-        $ends = ['11.960' => 11, '2,582.00' => 21, '30,880.72' => 35, '197.83' => 45, '184.45' => 54, '36.96' => 64, '318.10' => 74, '737.34' => 84, '30,143.38' => 97];
+        // Service charge: 12.32 LKg x 10.00 + 85.89 (7.00/ton trans-code charge) = 209.09
+        $ends = ['11.960' => 11, '2,582.00' => 21, '30,880.72' => 35, '197.83' => 45, '209.09' => 54, '36.96' => 64, '318.10' => 74, '761.98' => 84, '30,118.74' => 97];
         foreach ($ends as $value => $end) {
             $this->assertSame($end, $this->col($b, $value) + mb_strlen($value) - 1, $value);
         }

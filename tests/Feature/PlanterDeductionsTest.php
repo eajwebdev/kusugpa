@@ -508,8 +508,8 @@ class PlanterDeductionsTest extends TestCase
 
         $data = $this->captureView('pdf.voucher-register', 'voucher.register', ['batch_id' => $batch]);
         $row = $data['rows']->firstWhere('code', '00123');
-        // Two quedans of 10 LKg: 20 x 8.00 = 160; 10 tons x 7.00 = 70 (code 06 only)
-        $this->assertEqualsWithDelta(160, $row['svc_sugar'], 0.001);
+        // Two quedans of 10 LKg: 20 x 10.00 = 200; 10 tons x 7.00 = 70 (code 06 only)
+        $this->assertEqualsWithDelta(200, $row['svc_sugar'], 0.001);
         $this->assertEqualsWithDelta(70, $row['svc_addl'], 0.001);
         $this->assertEqualsWithDelta($data['rows']->sum('net_paid'), $data['totals']['net_paid'], 0.001);
     }
@@ -780,8 +780,9 @@ class PlanterDeductionsTest extends TestCase
         $data = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]);
         $this->assertSame('DELA CRUZ, JUAN', $data['summaryData'][0]['planter_name']);
         $html = view('pdf.voucher', $data)->render();
-        $this->assertStringContainsString('MARIA DELA CRUZ', $html);
-        $this->assertStringNotContainsString('DELA CRUZ, JUAN', $html);
+        // The check is made out to the authorized person; the voucher above keeps the planter's name
+        $this->assertSame(1, substr_count($html, 'MARIA DELA CRUZ'));
+        $this->assertSame(1, substr_count($html, 'DELA CRUZ, JUAN'));
 
         // A receiver set on the voucher itself wins over the profile
         $this->patchJson(route('voucher.batches.receiver', [$batch, $item]), ['receiver_name' => 'Edwin Abril'])->assertOk();
@@ -814,8 +815,9 @@ class PlanterDeductionsTest extends TestCase
         $all = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]);
         $this->assertCount(1, $all['summaryData']);
         $html = view('pdf.voucher', $all)->render();
-        // Printed in capitals as the payee on the voucher and on the check
-        $this->assertSame(2, substr_count($html, 'EDWIN ABRIL'));
+        // Printed in capitals as the payee of the check; the voucher above keeps the planter's name
+        $this->assertSame(1, substr_count($html, 'EDWIN ABRIL'));
+        $this->assertSame(1, substr_count($html, 'DELA CRUZ, JUAN'));
 
         // One voucher of the group prints alone
         $one = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch, 'item_id' => $item]);
@@ -823,7 +825,7 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(20, $one['summaryData'][0]['sugar_lkg'], 0.001);
         $html = view('pdf.voucher', $one)->render();
         $this->assertStringContainsString('EDWIN ABRIL', $html);
-        $this->assertStringNotContainsString('DELA CRUZ, JUAN', $html);
+        $this->assertSame(1, substr_count($html, 'DELA CRUZ, JUAN'));
 
         // A blank name prints the planter again
         $this->patchJson(route('voucher.batches.receiver', [$batch, $item]), ['receiver_name' => ''])->assertOk();

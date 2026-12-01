@@ -9,7 +9,7 @@
         ['lkg_net', "LKG\nNET", $q],
         ['sugar', "SUGAR\nAMOUNT", $m],
         ['liens', "QUEDAN\nLIENS", $m],
-        ['svc_sugar', "SVC CHG\n8.00/LKG", $m],
+        ['svc_sugar', "SVC CHG\n" . number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) . '/LKG', $m],
         ['svc_addl', "SVC CHG\n7.00/TON", $m],
         ['ins_sugar', "INSUR.\n3.00/LKG", $m],
         ['tax_sugar', "W/TAX\nSUGAR", $m],
@@ -189,7 +189,7 @@
                         <td>{{ $money2($gross) }}</td>
                     </tr>
                     <tr>
-                        <td class="left">Less: liens + service charges (8.00/LKG, 7.00/ton, 20.00/MT) + insurance/handling + w/tax + fuel issued</td>
+                        <td class="left">Less: liens + service charges ({{ number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) }}/LKG, 7.00/ton, 20.00/MT) + insurance/handling + w/tax + fuel issued</td>
                         <td></td>
                         <td>({{ $money2($deductions) }})</td>
                     </tr>
@@ -216,7 +216,7 @@
                     </tr>
                 </table>
                 <div style="margin-top: 8px; font-size: 6pt; color: #333">
-                    Service charge on the voucher = SVC CHG 8.00/LKG (gross LKG, before the 2% labor) + SVC CHG 7.00/TON
+                    Service charge on the voucher = SVC CHG {{ number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) }}/LKG (gross LKG, before the 2% labor) + SVC CHG 7.00/TON
                     (net cane of trucking with trans code 06/08/25/36/38) + SVC CHG 20.00/MT (molasses).
                     Net proceeds = sugar + molasses + trucking − liens − service − insurance − tax − fuel issued.
                     Net paid = net proceeds − loan − cash advance − others − fuel A/C.
