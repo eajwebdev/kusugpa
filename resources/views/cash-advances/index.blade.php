@@ -250,7 +250,7 @@
                             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-2" style="background: var(--kp-surface-2)">
                                 <div>
                                     <p class="text-sm font-bold">Deduction Weeks</p>
-                                    <p class="text-[11px]" style="color: var(--kp-muted)">Filled into Hauler TLS LIQ's "Cash Adv." for this planter and week.</p>
+                                    <p class="text-[11px]" style="color: var(--kp-muted)">Deducted on this planter's Check Voucher for the week.</p>
                                 </div>
                                 <div class="flex flex-wrap gap-2">
                                     <button type="button" @click="splitReceiptDeductionsEvenly()" :disabled="!receiptForm.deductions.length"

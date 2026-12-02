@@ -15,7 +15,7 @@ use Barryvdh\DomPDF\Facade\Pdf;
 /**
  * CA Receipt, used from Cash Advances > All Cash Advances: prints the "Cash Advance Receipt
  * and Sugar Assignment" with its Cash / Check Voucher, and records the CV No., Check No. and
- * the weeks the advance is deducted (used by Hauling Liquidity's "Cash Adv." deduction).
+ * the weeks the advance is deducted (used by the Check Voucher's Cash Advance Payment).
  */
 class CaReceiptController extends Controller
 {

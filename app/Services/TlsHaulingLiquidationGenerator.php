@@ -2,8 +2,6 @@
 
 namespace App\Services;
 
-use App\Models\CashAdvanceDeduction;
-use App\Models\FuelAllowance;
 use App\Models\Hauler;
 use App\Models\HaulingLiquidation;
 use App\Models\PlanterProfile;
@@ -18,8 +16,10 @@ use Illuminate\Support\Collection;
  *    e.g. "ISIO-CAUAYAN HAULER TLS LIQ."; a "<STATION> HAULER TLS LIQ." hauler is created when none matches
  *  - one entry per truck (hauler + plate no.), covering every planter's ticket on it:
  *    tonnage = sum of net cane weight, gross = tonnage x rate per ton
- *  - payee and rate per ton carry over from the plate's last liquidation; the payee's
- *    Cash Adv. and Fuel Account deductions for the week go on their largest slip
+ *  - payee and rate per ton carry over from the plate's last liquidation
+ *
+ * Hauling is separate from the planters' accounts: Cash Adv. and Fuel Account are typed on the slip,
+ * never taken from Cash Advances or Fuel & Others Deduction.
  */
 class TlsHaulingLiquidationGenerator
 {
@@ -35,39 +35,6 @@ class TlsHaulingLiquidationGenerator
         $week = WeekNo::where('crop_year', $cropYear)->where('week_no', $weekNo)->first();
 
         return $week && $week->week_end_date ? Carbon::parse($week->week_end_date)->toDateString() : null;
-    }
-
-    /**
-     * Deductions owed by a planter for one crop year + week (LESS rows of the slip):
-     *  - Cash Adv.     deduction weeks of approved/active cash advances
-     *  - Fuel Account  weekly Fuel Allowance upload
-     */
-    public static function deductionsFor(string $planterCode, string $cropYear, string $weekNo): array
-    {
-        $caDeductions = CashAdvanceDeduction::with('cashAdvance:id,ca_number')
-            ->where('crop_year', $cropYear)
-            ->where('week_no', $weekNo)
-            ->whereHas('cashAdvance', fn ($q) => $q
-                ->where('planter_code', $planterCode)
-                ->whereIn('status', ['approved', 'active']))
-            ->get();
-
-        // Fuel uploads store numeric codes without leading zeros; TLS files may carry them (042878)
-        $codes = array_unique([$planterCode, ctype_digit($planterCode) ? (ltrim($planterCode, '0') ?: '0') : $planterCode]);
-        $fuel = FuelAllowance::whereIn('planter_code', $codes)
-            ->where('crop_year', $cropYear)
-            ->where('week_no', $weekNo);
-
-        return [
-            'cash_advance' => [
-                'amount' => round((float) $caDeductions->sum('amount'), 2),
-                'sources' => $caDeductions->map(fn ($d) => $d->cashAdvance->ca_number)->unique()->values(),
-            ],
-            'fuel' => [
-                'amount' => round((float) (clone $fuel)->sum('fuel_amount'), 2),
-                'rows' => (clone $fuel)->count(),
-            ],
-        ];
     }
 
     /**
@@ -108,14 +75,6 @@ class TlsHaulingLiquidationGenerator
         $lastPayee = $previous->filter(fn ($e) => trim((string) $e->payee_name) !== '')->keyBy(fn ($e) => self::plateKey($e->truck_code));
         $lastRate = $previous->filter(fn ($e) => (float) $e->rate_per_ton > 0)->keyBy(fn ($e) => self::plateKey($e->truck_code));
 
-        // Payees that already have a slip this week keep their deductions where they are
-        $deductedPayees = HaulingLiquidation::where('crop_year', $cropYear)
-            ->where('week_no', $weekNo)
-            ->pluck('planter_code')
-            ->filter()
-            ->mapWithKeys(fn ($code) => [self::codeKey($code) => true])
-            ->all();
-
         $groups = $rows
             ->groupBy(fn ($r) => $this->stationOf($r->description) . '|' . self::plateKey($r->plate_no))
             ->map(function (Collection $tickets) use ($lastRate) {
@@ -137,7 +96,7 @@ class TlsHaulingLiquidationGenerator
                     'gross' => round($tonnage * $rate, 2),
                 ];
             })
-            // Biggest slip first, so a payee's deductions land on their largest slip
+            // Biggest slip first
             ->sortByDesc('gross')
             ->values();
 
@@ -145,15 +104,6 @@ class TlsHaulingLiquidationGenerator
             $plateKey = self::plateKey($group['plate_no']);
             $payee = $lastPayee[$plateKey] ?? null;
             $profile = $payee && $payee->planter_code ? ($profiles[self::codeKey($payee->planter_code)] ?? null) : null;
-            $lessAmounts = array_fill_keys(self::LESS_ROWS, 0.0);
-
-            // Only payees linked to a planter have cash advances / fuel to deduct
-            if ($payee && $payee->planter_code && !isset($deductedPayees[self::codeKey($payee->planter_code)])) {
-                $deductions = self::deductionsFor($profile->planter_code ?? $payee->planter_code, $cropYear, $weekNo);
-                $lessAmounts['Cash Adv.'] = $deductions['cash_advance']['amount'];
-                $lessAmounts['Fuel Account'] = $deductions['fuel']['amount'];
-                $deductedPayees[self::codeKey($payee->planter_code)] = true;
-            }
 
             if (!$payee) {
                 $result['unassigned_plates'][$plateKey] = $group['plate_no'];
@@ -162,8 +112,6 @@ class TlsHaulingLiquidationGenerator
             if (preg_match('/^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)-\d{2}$/', (string) $group['plate_no'])) {
                 $result['suspect_plates'][$plateKey] = $group['plate_no'];
             }
-
-            $totalLess = round(array_sum($lessAmounts), 2);
 
             $entry = HaulingLiquidation::create([
                 'hauler_id' => $group['hauler']->id,
@@ -177,8 +125,8 @@ class TlsHaulingLiquidationGenerator
                 'rate_per_ton' => $group['rate'],
                 'gross_amount' => $group['gross'],
                 'total_add' => 0,
-                'total_less' => $totalLess,
-                'net_amount' => round($group['gross'] - $totalLess, 2),
+                'total_less' => 0,
+                'net_amount' => $group['gross'],
                 'created_by' => is_numeric($userId) ? (int) $userId : null,
             ]);
 
@@ -186,8 +134,8 @@ class TlsHaulingLiquidationGenerator
             foreach (self::ADD_ROWS as $description) {
                 $entry->items()->create(['type' => 'add', 'description' => $description, 'amount' => 0, 'sort_order' => $sort++]);
             }
-            foreach ($lessAmounts as $description => $amount) {
-                $entry->items()->create(['type' => 'less', 'description' => $description, 'amount' => $amount, 'sort_order' => $sort++]);
+            foreach (self::LESS_ROWS as $description) {
+                $entry->items()->create(['type' => 'less', 'description' => $description, 'amount' => 0, 'sort_order' => $sort++]);
             }
 
             TlsHaulingUpload::whereIn('id', $group['rows']->pluck('id'))->update(['hauling_liquidation_id' => $entry->id]);

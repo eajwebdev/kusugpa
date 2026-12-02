@@ -9,7 +9,6 @@ use App\Models\CashAdvance;
 use App\Models\CashAdvanceAmortization;
 use App\Models\CashAdvanceDeduction;
 use App\Models\CashAdvancePayment;
-use App\Models\HaulingLiquidation;
 use App\Models\LoanSetting;
 use App\Models\Summary;
 use App\Models\CropYear;
@@ -860,9 +859,6 @@ class CashAdvanceController extends Controller
             abort(403, 'Only administrators can delete cash advances.');
         }
 
-        // Hauling Liquidity slips keep the Cash Adv. amount they were made with, so list the ones to re-check
-        $slips = $this->haulingSlipsDeducting($cashAdvance);
-
         $caInfo = [
             'ca_number' => $cashAdvance->ca_number,
             'planter' => $cashAdvance->planter_name,
@@ -874,9 +870,6 @@ class CashAdvanceController extends Controller
             'payments_total' => round((float) CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->sum('amount'), 2),
             'installments_removed' => CashAdvanceAmortization::where('cash_advance_id', $cashAdvance->id)->count(),
         ];
-        if ($slips->isNotEmpty()) {
-            $caInfo['hauling_slips_to_check'] = $slips->implode(', ');
-        }
 
         DB::transaction(function () use ($cashAdvance) {
             CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->delete();
@@ -889,39 +882,13 @@ class CashAdvanceController extends Controller
 
         $message = 'Cash advance #' . $caInfo['ca_number'] . ' deleted with its schedule'
             . ($caInfo['payments_removed'] ? ' and ' . $caInfo['payments_removed'] . ' recorded payment(s)' : '') . '.';
-        $warning = $slips->isNotEmpty()
-            ? 'Hauling Liquidity already deducted a Cash Adv. for this planter on: ' . $slips->implode(', ') . '. Check those slips.'
-            : null;
 
         if ($request->expectsJson()) {
-            return response()->json(['message' => $message, 'warning' => $warning, 'hauling_slips' => $slips->values()]);
+            return response()->json(['message' => $message]);
         }
 
         return redirect()->route('cash-advances.index')
-            ->with('success', $message . ($warning ? ' ' . $warning : ''));
-    }
-
-    /**
-     * Hauling Liquidity slips of the planter in this advance's schedule weeks that carry a Cash Adv. deduction
-     * (only approved / active / completed advances are ever deducted there), e.g. "Wk 3 · CAUAYAN HAULER TLS LIQ. · RJG480"
-     */
-    private function haulingSlipsDeducting(CashAdvance $ca)
-    {
-        $code = ltrim(trim((string) $ca->planter_code), '0');
-        $weeks = $ca->deductions()->pluck('week_no')->all();
-        if ($code === '' || !$weeks || !in_array($ca->status, ['approved', 'active', 'completed'])) {
-            return collect();
-        }
-
-        return HaulingLiquidation::with('hauler:id,name')
-            ->where('crop_year', $ca->crop_year)
-            ->whereIn('week_no', HaulingLiquidation::weekValues($weeks))
-            ->whereHas('items', fn ($q) => $q->where('type', 'less')->where('description', 'Cash Adv.')->where('amount', '>', 0))
-            ->orderBy('week_no')
-            ->get()
-            ->filter(fn ($slip) => ltrim(trim((string) $slip->planter_code), '0') === $code)
-            ->map(fn ($slip) => 'Wk ' . (int) $slip->week_no . ' · ' . ($slip->hauler->name ?? 'Hauler') . ($slip->truck_code ? ' · ' . $slip->truck_code : ''))
-            ->values();
+            ->with('success', $message);
     }
 
     public function settings()

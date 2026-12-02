@@ -435,7 +435,7 @@
                     <div class="kp-card p-5 flex flex-wrap items-center justify-between gap-3 border-l-4 border-l-[#005B2A]">
                         <div class="text-xs">
                             <p class="font-bold text-[#172B20] dark:text-[#EAF5ED] uppercase tracking-wider">Switch to a weekly schedule</p>
-                            <p class="text-[#52705F] dark:text-[#8AA895] mt-0.5">Pick the weeks this advance is repaid. Each week can then be marked paid in one click, and Hauling Liquidity deducts the same weeks. The unpaid monthly installments below are replaced.</p>
+                            <p class="text-[#52705F] dark:text-[#8AA895] mt-0.5">Pick the weeks this advance is repaid. Each week can then be marked paid in one click, and the Check Voucher deducts the same weeks. The unpaid monthly installments below are replaced.</p>
                         </div>
                         <button type="button" @click="openSchedule()" class="kp-btn kp-btn-primary text-xs">
                             <i class="fas fa-calendar-week mr-1.5" aria-hidden="true"></i> Set Up Weekly Schedule
@@ -717,7 +717,7 @@
                         </div>
                         <div>
                             <label class="block text-xs font-semibold text-[#52705F] dark:text-[#8AA895] uppercase tracking-wider mb-1.5">Remarks</label>
-                            <input type="text" x-model="form.remarks" maxlength="255" class="kp-input w-full" placeholder="Optional, e.g. deducted from Hauling Liquidity">
+                            <input type="text" x-model="form.remarks" maxlength="255" class="kp-input w-full" placeholder="Optional, e.g. paid at the office">
                         </div>
                         <div class="flex items-center justify-end gap-3 pt-3 border-t border-[#E3EBE5] dark:border-[#203A2B]">
                             <button type="button" @click="payModal = false" class="kp-btn kp-btn-secondary text-xs">Cancel</button>

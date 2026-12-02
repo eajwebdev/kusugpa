@@ -389,7 +389,7 @@ class PlanterProceeds
         $weekEndDates = WeekNo::where('crop_year', $cropYear)->whereIn('week_no', $weekValues)->pluck('week_end_date', 'week_no');
 
         // Cash Advance Payment: the planter's cash advance weeks that fall in the voucher's weeks
-        // (the same weekly schedule Hauling Liquidity deducts), from approved / active / completed advances
+        // from approved / active / completed advances
         $caRows = CashAdvanceDeduction::where('crop_year', $cropYear)
             ->whereIn('week_no', $weekValues)
             ->whereHas('cashAdvance', fn ($q) => $q->whereIn('status', ['approved', 'active', 'completed']))

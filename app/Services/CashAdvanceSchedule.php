@@ -9,8 +9,8 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Weekly schedule (deduction weeks) of a cash advance, shared by the CA Receipt Details
- * dialog and the schedule editor on the cash advance page. Hauling Liquidity reads these
- * weeks for its "Cash Adv." deduction; weekly repayments are recorded against them.
+ * dialog and the schedule editor on the cash advance page. The Check Voucher reads these
+ * weeks for its Cash Advance Payment; weekly repayments are recorded against them.
  */
 class CashAdvanceSchedule
 {

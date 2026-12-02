@@ -227,7 +227,7 @@
                                 </div>
                                 <div>
                                     <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Crop Year *</label>
-                                    <select x-model="form.crop_year" @change="form.week_no = ''; autoInfo = null" required class="kp-select w-full">
+                                    <select x-model="form.crop_year" @change="form.week_no = ''" required class="kp-select w-full">
                                         <option value="">Select…</option>
                                         <template x-for="cy in cropYears" :key="cy">
                                             <option :value="cy" x-text="cropYearLabel(cy)" :selected="cy === form.crop_year"></option>
@@ -236,7 +236,7 @@
                                 </div>
                                 <div>
                                     <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Week No. *</label>
-                                    <select x-model="form.week_no" @change="loadAutoDeductions()" required :disabled="!form.crop_year" class="kp-select w-full disabled:opacity-50">
+                                    <select x-model="form.week_no" required :disabled="!form.crop_year" class="kp-select w-full disabled:opacity-50">
                                         <option value="">Select…</option>
                                         <template x-for="w in weeksFor(form.crop_year)" :key="w.week_no">
                                             <option :value="w.week_no" x-text="weekLabel(w)" :selected="w.week_no === form.week_no"></option>
@@ -260,7 +260,7 @@
                             <div class="grid grid-cols-2 md:grid-cols-12 gap-3">
                                 <div class="col-span-2 md:col-span-4">
                                     <label for="hl-payee" class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Payee Name *</label>
-                                    <input type="text" id="hl-payee" x-model="form.payee_name" @change="loadAutoDeductions()" list="payee-names"
+                                    <input type="text" id="hl-payee" x-model="form.payee_name" list="payee-names"
                                         required maxlength="255" placeholder="Hauler / driver name" class="kp-input w-full">
                                     <p x-show="editingEntry && !form.payee_name.trim()" class="text-[11px] mt-1 text-red-500"
                                         x-text="'Enter the payee (hauler / driver) for plate ' + (form.truck_code || '') + '. Next week’s upload remembers it.'"></p>
@@ -325,9 +325,6 @@
                                             <p x-show="section.key === 'less_items'" class="text-[11px] pt-1" style="color: var(--kp-muted)">
                                                 <i class="fas fa-calculator mr-1"></i>EWT = Gross Hauling × 2% · MIS. = Tonnage × ₱1.50 — computed from the hauling figures, you can still edit them.
                                             </p>
-                                            <p x-show="section.key === 'less_items' && autoInfo" class="text-[11px] pt-1" style="color: var(--kp-forest)">
-                                                <i class="fas fa-link mr-1"></i><span x-text="autoInfoText"></span>
-                                            </p>
                                         </div>
                                     </div>
                                 </template>
@@ -387,7 +384,6 @@
                     searchTimer: null,
                     cropYears: @json($cropYears),
                     weeks: @json($weeks),
-                    planters: @json($planters),
                     search: '',
                     cropYearFilter: 'all',
                     weekFilter: 'all',
@@ -411,8 +407,6 @@
                     saving: false,
                     editingEntry: null,
                     form: {},
-                    autoInfo: null,
-                    autoRequest: 0,
                     payeeEdit: { id: null, value: '', saving: false },
 
                     init() {
@@ -472,12 +466,6 @@
                         cy = String(cy || '');
                         return /^\d{8}$/.test(cy) ? cy.slice(0, 4) + ' – ' + cy.slice(4) : cy;
                     },
-                    // A payee whose name matches a planter gets that planter's Cash Adv. / Fuel deductions
-                    planterCodeByName(name) {
-                        const n = String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
-                        const match = n && this.planters.find(p => p.planter_name.trim().toLowerCase() === n);
-                        return match ? match.planter_code : '';
-                    },
                     weeksFor(cropYear) {
                         return this.weeks.filter(w => w.crop_year === cropYear);
                     },
@@ -528,27 +516,6 @@
                     get netAmount() {
                         return this.round2(this.grossAmount + this.totalOf('add_items') - this.totalOf('less_items'));
                     },
-                    // Fill "Cash Adv." (deduction weeks set on All Cash Advances) and "Fuel Account" (Fuel Allowance upload)
-                    // when the payee is a planter. Runs only when the user changes payee or week, so saved amounts are never overwritten on open.
-                    async loadAutoDeductions() {
-                        const { crop_year, week_no } = this.form;
-                        const planter_code = this.planterCodeByName(this.form.payee_name);
-                        const token = ++this.autoRequest;
-                        this.autoInfo = null;
-                        if (!planter_code || !crop_year || !week_no) return;
-                        try {
-                            const r = await fetch('/hauling-liquidity/auto-deductions?' + new URLSearchParams({ planter_code, crop_year, week_no }), {
-                                headers: { 'Accept': 'application/json' }
-                            });
-                            if (!r.ok || token !== this.autoRequest) return;
-                            const d = await r.json();
-                            this.setLessRow('Cash Adv.', d.cash_advance.amount);
-                            this.setLessRow('Fuel Account', d.fuel.amount);
-                            this.autoInfo = d;
-                        } catch (e) {
-                            // Leave the rows as they are; the user can still type the amounts
-                        }
-                    },
                     // Zero leaves the amount blank so the 0.00 shows only as a placeholder.
                     // onlyBlank keeps an amount already on the row (e.g. one saved by hand).
                     setLessRow(label, amount, onlyBlank = false) {
@@ -567,20 +534,8 @@
                         this.setLessRow('EWT', this.grossAmount * EWT_RATE, onlyBlank);
                         this.setLessRow('MIS.', this.num(this.form.tonnage) * MIS_RATE, onlyBlank);
                     },
-                    get autoInfoText() {
-                        const d = this.autoInfo;
-                        if (!d) return '';
-                        const ca = d.cash_advance.amount > 0
-                            ? 'Cash Adv. ₱' + this.formatNumber(d.cash_advance.amount, 2) + ' from ' + d.cash_advance.sources.join(', ')
-                            : 'No cash advance due this week';
-                        const fuel = d.fuel.rows > 0
-                            ? 'Fuel ₱' + this.formatNumber(d.fuel.amount, 2) + ' from Fuel Allowance upload'
-                            : 'no fuel allowance uploaded for this week';
-                        return ca + ' · ' + fuel + ' — you can still edit the amounts.';
-                    },
                     openAddModal() {
                         this.editingEntry = null;
-                        this.autoInfo = null;
                         this.form = this.blankForm();
                         this.showModal = true;
                     },
@@ -590,7 +545,6 @@
                             // LESS rows at zero open blank, with 0.00 only as the placeholder
                             .map(i => ({ description: i.description, amount: type === 'less' && this.num(i.amount) === 0 ? '' : i.amount }));
                         this.editingEntry = entry;
-                        this.autoInfo = null;
                         this.form = {
                             crop_year: entry.crop_year,
                             week_no: String(entry.week_no),

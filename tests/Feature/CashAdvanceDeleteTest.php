@@ -11,7 +11,7 @@ use Tests\TestCase;
 
 /**
  * Only administrators delete cash advances, in any status; the weekly schedule, recorded payments
- * and monthly installments go with it, and Hauling Liquidity slips that deducted it are flagged
+ * and monthly installments go with it. Hauling Liquidity slips are separate and stay as they are
  */
 class CashAdvanceDeleteTest extends TestCase
 {
@@ -127,8 +127,7 @@ class CashAdvanceDeleteTest extends TestCase
         $this->actingAs($this->user('Administrator'));
 
         $this->deleteJson(route('cash-advances.destroy', $id))
-            ->assertOk()
-            ->assertJsonPath('warning', null);
+            ->assertOk();
 
         $this->assertNull(CashAdvance::find($id));
         $this->assertSame(0, DB::table('cash_advance_deductions')->count());
@@ -137,7 +136,7 @@ class CashAdvanceDeleteTest extends TestCase
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'delete')->count());
     }
 
-    public function test_hauling_slips_that_deducted_the_advance_are_flagged(): void
+    public function test_hauling_slips_are_not_touched_or_mentioned(): void
     {
         $id = $this->activeAdvance();
         $haulerId = DB::table('haulers')->value('id');
@@ -150,9 +149,10 @@ class CashAdvanceDeleteTest extends TestCase
         $this->actingAs($this->user('super_admin'));
         $this->deleteJson(route('cash-advances.destroy', $id))
             ->assertOk()
-            ->assertJsonPath('hauling_slips', ['Wk 3 · ISIO-CAUAYAN HAULER TLS LIQ. · RJG480']);
+            ->assertJsonMissing(['hauling_slips'])
+            ->assertJsonPath('warning', null);
 
-        // The slip itself is left for the user to review
+        // The slip keeps its own Cash Adv.
         $this->assertSame(1, DB::table('hauling_liquidation_items')->where('amount', 500)->count());
     }
 }
