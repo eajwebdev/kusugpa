@@ -682,6 +682,10 @@ class PlanterDeductionsTest extends TestCase
         ]);
         $t = $data['t'];
 
+        // The price the week's quedans B were computed at; no molasses, no price
+        $this->assertEquals(['min' => 1000, 'max' => 1000], $data['prices']['quedan_b']);
+        $this->assertNull($data['prices']['molasses']);
+
         // Same week totals as the per planter report
         $this->assertEqualsWithDelta($planter['quedan'], $t['sugar'], 0.01);
         $this->assertEqualsWithDelta($planter['molasses'], $t['molasses'], 0.01);

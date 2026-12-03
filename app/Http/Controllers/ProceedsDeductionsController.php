@@ -212,11 +212,19 @@ class ProceedsDeductionsController extends Controller
         $sum['handling'] = 0.0;
         $sum['additional'] = 0.0;
         $sum['storage'] = 0.0;
+        // Prices the quedans B and molasses were computed at: one for a Week Bought, several for mixed weeks
+        $prices = ['quedan_b' => [], 'molasses' => []];
         // Quedans and molasses (Week Bought rule): gross proceeds down to net proceeds before trucking
         foreach ($records as $record) {
             $p = PlanterProceeds::compute($record);
             $hasMolasses = $p['mol_net'] > 0;
             $additional = round((float) $p['trucking_additional_charge'], 2);
+            if ($p['quedan_b_lkg'] > 0) {
+                $prices['quedan_b'][] = round((float) $p['quedan_b_price'], 2);
+            }
+            if ($hasMolasses) {
+                $prices['molasses'][] = round((float) $p['mol_price'], 2);
+            }
 
             $sum['sugar'] += round($p['quedanGrossProceeds'], 2);
             $sum['molasses'] += round($p['molasses_gross'], 2);
@@ -287,6 +295,7 @@ class ProceedsDeductionsController extends Controller
         $pdf = Pdf::loadView('pdf.proceeds-deductions-consolidated', [
             't' => $t,
             'volumes' => $volumes,
+            'prices' => array_map(fn ($used) => $used ? ['min' => min($used), 'max' => max($used)] : null, $prices),
             'planterCount' => $planterCount,
             'boughtWeek' => $boughtWeek,
             'molWeek' => $molWeek,

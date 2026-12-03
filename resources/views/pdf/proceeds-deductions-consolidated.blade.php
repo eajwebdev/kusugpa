@@ -3,6 +3,8 @@
 @php
     $money = fn ($v) => number_format((float) $v, 2);
     $vol = fn ($v) => number_format((float) $v, 3);
+    // One price with its unit; lowest-highest when the weeks printed were sold at different prices
+    $priceText = fn ($p, $unit) => !$p ? '-' : ($p['min'] == $p['max'] ? $money($p['min']) . '/' . $unit : $money($p['min']) . '-' . $money($p['max']));
 @endphp
 <!DOCTYPE html>
 <html>
@@ -136,6 +138,9 @@
                 <div>DATE ISSUED: {{ $dateIssued }}</div>
                 <div>{{ $planterCount }} PLANTER{{ $planterCount === 1 ? '' : 'S' }}</div>
                 <div>{{ number_format($volumes['quedans']) }} QUEDAN{{ $volumes['quedans'] === 1 ? '' : 'S' }}</div>
+                <div style="font-weight: bold; margin-top: 14px">{{ !empty($boughtWeek) ? 'WEEK BOUGHT ' . $boughtWeek . ' PRICE' : 'PRICE' }}</div>
+                <div>QUEDAN B: {{ $priceText($prices['quedan_b'], 'LKG') }}</div>
+                <div>MOLASSES: {{ $priceText($prices['molasses'], 'MT') }}</div>
             </td>
         </tr>
     </table>
