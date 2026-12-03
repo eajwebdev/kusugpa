@@ -111,7 +111,7 @@
         }
 
         .sign td {
-            padding-top: 26px;
+            padding-top: 14px;
         }
 
         .line {
@@ -213,13 +213,13 @@
     </table>
 
     <!-- Rates used -->
-    <table style="margin-top: 12px; width: 70%">
+    <table style="margin-top: 8px; width: 100%">
         <tr>
             <td colspan="3" style="font-weight: bold">COMPUTATION OF INSURANCE &amp; SERVICE CHARGE</td>
         </tr>
         <tr>
-            <td class="in1" style="width: 34%">INSURANCE</td>
-            <td style="width: 20%">: SUGAR</td>
+            <td class="in1" style="width: 26%">INSURANCE</td>
+            <td style="width: 14%">: SUGAR</td>
             <td>3.00/LKG</td>
         </tr>
         <tr>
@@ -236,6 +236,15 @@
             <td></td>
             <td>&nbsp; MOLASSES</td>
             <td>20.00/MT</td>
+        </tr>
+        <tr>
+            <td class="in1">TRANSLOADING S.C</td>
+            <td colspan="2">: {{ $vol($transloadingTons) }} NET TONS x 7.00 = {{ $money($t['additional']) }} (ROUNDED PER VOUCHER)</td>
+        </tr>
+        {{-- The Service Charge column of every Check Voucher of the week, added up --}}
+        <tr>
+            <td class="in1">TOTAL SERVICE CHARGE</td>
+            <td colspan="2">: {{ $money($t['service']) }} + {{ $money($t['additional']) }} = {{ $money($t['service'] + $t['additional']) }}</td>
         </tr>
         <tr>
             <td class="in1">WITHHOLDING TAX</td>

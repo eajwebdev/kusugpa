@@ -109,6 +109,19 @@
             </div>
         </div>
 
+        <!-- Rows the upload skipped: planters with trucking allowance this week but no record here -->
+        <div x-show="missing" x-cloak role="alert" class="kp-card p-4 text-sm" style="border-color: #A32F2F">
+            <p class="font-semibold" style="color: #A32F2F">
+                <i class="fas fa-triangle-exclamation mr-1" aria-hidden="true"></i>
+                <span x-text="missing ? missing.count + ' planter record(s) missing here (' + formatNum(missing.tons, 3) + ' tons) · Week ' + missing.weeks : ''"></span>
+            </p>
+            <p class="mt-1" style="color: var(--kp-muted)">
+                They are in the Trucking Allowance Report but were skipped when the trucking file was uploaded, so their net tons are not in the Check Voucher service charge.
+                Delete the week with Manage / Delete Records, then upload its trucking file again.
+            </p>
+            <p class="mt-1 text-xs" style="color: var(--kp-text)" x-text="missing ? missing.names : ''"></p>
+        </div>
+
         <!-- Data Table Card -->
         <div class="kp-card overflow-hidden">
             <div class="kp-table-wrap" style="max-height: 640px; overflow-y: auto;">
@@ -267,6 +280,7 @@
                 return {
                     allData: @json($uploads->items()),
                     totalRecords: {{ $uploads->total() }},
+                    missing: null,
                     currentPage: {{ $uploads->currentPage() }},
                     totalPages: {{ $uploads->lastPage() }},
                     search: '',
@@ -378,6 +392,7 @@
                             this.currentPage = data.current_page;
                             this.totalPages = data.last_page;
                             this.totalRecords = data.total;
+                            this.missing = data.missing || null;
                         } catch (error) { console.error('Error:', error); }
                         finally { this.loading = false; }
                     },

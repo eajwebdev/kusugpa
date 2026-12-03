@@ -674,6 +674,9 @@ class PlanterDeductionsTest extends TestCase
     {
         $this->createDeduction('fuel', 300, [3 => 100, 4 => 200])->assertCreated();
         $this->createDeduction('others', 50, [4 => 50])->assertCreated();
+        foreach (['08' => 10.111, '01' => 20] as $code => $net) {
+            DB::table('trucking_allowance')->insert(['crop_year' => '20262027', 'week_no' => '4', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN', 'net_cane' => $net, 'ta_amount' => 0, 'trans_code' => $code]);
+        }
 
         $planter = $this->captureView('pdf.proceeds-deductions', 'proceeds-deductions-report.pdf', [
             'crop_year' => '20262027', 'week_no' => 4,
@@ -696,6 +699,11 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(250, $t['accounts'], 0.001);
         $this->assertEqualsWithDelta($accounts['rows']->sum('total'), $t['accounts'], 0.001);
         $this->assertEqualsWithDelta($t['gross'] - $t['deductions'], $t['net_before'], 0.01);
+        // Net tons of the TLS trans codes x 7.00 (10.111 t only; trans code 01 is not charged), and the total of the vouchers' Service Charge
+        $this->assertEqualsWithDelta(70.78, $t['additional'], 0.001);
+        $this->assertEqualsWithDelta(10.111, $data['transloadingTons'], 0.0001);
+        $vouchers = PlanterProceeds::summary('20262027', 4, 4)->map(fn ($r) => PlanterProceeds::compute($r));
+        $this->assertEqualsWithDelta($vouchers->sum(fn ($p) => round($p['quedanTotalServiceCharge'], 2) + round($p['molasses_service'], 2)), $t['service'] + $t['additional'], 0.001);
         // Quedan & molasses total - deductions/liens & other charges + net trucking allowance - accounts applied - transloading S.C
         $this->assertEqualsWithDelta($t['gross'] - $t['deductions'] + $t['trucking'] - $t['accounts'] - $t['additional'], $t['net'], 0.01);
         $this->assertEqualsWithDelta($data['volumes']['sugar_gross'] - $data['volumes']['labor'], $data['volumes']['sugar_net'], 0.001);

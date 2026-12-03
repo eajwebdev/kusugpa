@@ -211,6 +211,7 @@ class ProceedsDeductionsController extends Controller
         // deductions and taken off with the trucking allowance, so the grand total still equals the vouchers.
         $sum['handling'] = 0.0;
         $sum['additional'] = 0.0;
+        $transloadingTons = 0.0;
         $sum['storage'] = 0.0;
         // Prices the quedans B and molasses were computed at: one for a Week Bought, several for mixed weeks
         $prices = ['quedan_b' => [], 'molasses' => []];
@@ -233,7 +234,7 @@ class ProceedsDeductionsController extends Controller
             // Same as the voucher's M row: MT x 150.00 + 30.00 doc stamp
             $sum['handling'] += $hasMolasses ? round($p['molasses_insurance'], 2) : 0;
             $sum['tax'] += round($p['quedanTotalTax'], 2) + round($p['molasses_tax'], 2);
-            $sum['service'] += round($p['quedanTotalServiceCharge'] - $additional, 2) + round($p['molasses_service'], 2);
+            $sum['service'] += round($p['quedanTotalServiceCharge'], 2) - $additional + round($p['molasses_service'], 2);
         }
 
         // Week No.: trucking allowance, fuel issuance, trans-code service charge and accounts applied of
@@ -252,8 +253,10 @@ class ProceedsDeductionsController extends Controller
         foreach ($truckingWeeks as $w) {
             foreach (PlanterProceeds::summary($cropYear, $w, $w) as $record) {
                 $p = PlanterProceeds::compute($record);
-                // Net tons x 7.00, rounded once on the total (not per planter), as the office computes it
-                $sum['additional'] += (float) $p['trucking_additional_charge'];
+                // Net tons (Trucking Summary Report) x 7.00, rounded per planter as on the Check Vouchers, so
+                // SERVICE CHARGE + TRANSLOADING S.C equals the vouchers' Service Charge column added up
+                $sum['additional'] += round((float) $p['trucking_additional_charge'], 2);
+                $transloadingTons += (float) $p['trucking_additional_charge'] / 7;
                 $sum['loan'] += round($p['loanPayment'], 2);
                 $sum['ca'] += round($p['caPayment'], 2);
                 $sum['others'] += round($p['othersPayment'], 2);
@@ -296,6 +299,7 @@ class ProceedsDeductionsController extends Controller
         $pdf = Pdf::loadView('pdf.proceeds-deductions-consolidated', [
             't' => $t,
             'volumes' => $volumes,
+            'transloadingTons' => round($transloadingTons, 3),
             'prices' => array_map(fn ($used) => $used ? ['min' => min($used), 'max' => max($used)] : null, $prices),
             'planterCount' => $planterCount,
             'boughtWeek' => $boughtWeek,
