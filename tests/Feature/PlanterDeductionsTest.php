@@ -673,6 +673,7 @@ class PlanterDeductionsTest extends TestCase
     public function test_consolidated_proceeds_and_deductions_adds_up_the_week(): void
     {
         $this->createDeduction('fuel', 300, [3 => 100, 4 => 200])->assertCreated();
+        $this->createDeduction('others', 50, [4 => 50])->assertCreated();
 
         $planter = $this->captureView('pdf.proceeds-deductions', 'proceeds-deductions-report.pdf', [
             'crop_year' => '20262027', 'week_no' => 4,
@@ -690,8 +691,13 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta($planter['quedan'], $t['sugar'], 0.01);
         $this->assertEqualsWithDelta($planter['molasses'], $t['molasses'], 0.01);
         $this->assertEqualsWithDelta(200, $t['fuel_ac'], 0.001);
-        // Quedan & molasses total - deductions/liens & other charges + net trucking allowance - fuel A/C - transloading S.C
-        $this->assertEqualsWithDelta($t['gross'] - $t['deductions'] + $t['trucking'] - $t['fuel_ac'] - $t['additional'], $t['net'], 0.01);
+        // Grand total of Planter Accnt. Applied: fuel 200 + others 50
+        $accounts = $this->captureView('pdf.planter-accounts', 'planter-accounts-report.pdf', ['crop_year' => '20262027', 'week_from' => 4, 'week_to' => 4]);
+        $this->assertEqualsWithDelta(250, $t['accounts'], 0.001);
+        $this->assertEqualsWithDelta($accounts['rows']->sum('total'), $t['accounts'], 0.001);
+        $this->assertEqualsWithDelta($t['gross'] - $t['deductions'], $t['net_before'], 0.01);
+        // Quedan & molasses total - deductions/liens & other charges + net trucking allowance - accounts applied - transloading S.C
+        $this->assertEqualsWithDelta($t['gross'] - $t['deductions'] + $t['trucking'] - $t['accounts'] - $t['additional'], $t['net'], 0.01);
         $this->assertEqualsWithDelta($data['volumes']['sugar_gross'] - $data['volumes']['labor'], $data['volumes']['sugar_net'], 0.001);
     }
 

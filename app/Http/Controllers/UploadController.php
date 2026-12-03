@@ -501,9 +501,8 @@ class UploadController extends Controller
             return ['success' => false, 'error' => "Line {$index}: Expected 7 columns, got " . count($line)];
         }
 
-        $planterName = trim($line[3]);
-        $planterName = mb_convert_encoding($planterName, 'UTF-8', 'UTF-8');
-        $planterName = preg_replace('/[^\x20-\x7E\xA0-\xFF]/', '', $planterName);
+        // Control characters only, read as UTF-8 (/u): cutting bytes out of an Ñ made the database refuse the row
+        $planterName = trim(preg_replace('/[\x00-\x1F\x7F]/u', '', (string) $line[3]));
 
         return [
             'success' => true,

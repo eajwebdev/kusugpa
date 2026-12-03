@@ -87,6 +87,34 @@ class UploadHeaderTest extends TestCase
         ];
     }
 
+    /** Planters with an Ñ were left out of the Trucking Summary, with their tons and 7.00/net ton charge */
+    public function test_trucking_rows_with_enye_names_are_imported(): void
+    {
+        Schema::create('trucking_allowance', function (Blueprint $table) {
+            $table->id();
+            $table->string('crop_year');
+            $table->string('week_no');
+            $table->string('planter_code');
+            $table->string('planter_name');
+            $table->decimal('net_cane', 12, 3);
+            $table->decimal('ta_amount', 12, 2);
+            $table->string('trans_code');
+            $table->string('user_id')->nullable();
+            $table->timestamps();
+        });
+
+        // Week 7 as Excel saves it in ANSI (Ñ = \xD1), week 8 as UTF-8
+        foreach (['7' => "CA\xD1ETE, VENANCIO", '8' => 'CAÑETE, VENANCIO'] as $week => $name) {
+            $this->postJson(route('upload.csv', ['type' => 'trucking']), [
+                'crop_year' => '20262027',
+                'week_no' => (string) $week,
+                'file' => UploadedFile::fake()->createWithContent('ta.csv', "20262027,{$week},59599,\"{$name}\",31.985,100,38\n"),
+            ])->assertOk()->assertJsonPath('imported', 1)->assertJsonPath('errors', 0);
+        }
+
+        $this->assertSame(['CAÑETE, VENANCIO', 'CAÑETE, VENANCIO'], DB::table('trucking_allowance')->pluck('planter_name')->all());
+    }
+
     public function test_header_only_csv_is_rejected(): void
     {
         $response = $this->postJson(route('upload.csv', ['type' => 'summary']), [

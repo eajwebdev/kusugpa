@@ -166,10 +166,13 @@
                 ['SERVICE CHARGE', '', $money($t['service']), ''],
                 ['STORAGE FEE', '', $money($t['storage']), ''],
                 ['TOTAL', '', $money($t['deductions']), 'total'],
+                // Quedan & molasses total - deductions/liens & other charges
+                ['NET PROCEEDS BEFORE TRUCKING ALLOWANCE & PL', '', $money($t['net_before']), 'total'],
             ]],
             ['TRUCKING ALLOWANCE', '', 'AMOUNT', [
                 ['TOTAL NET TRUCKING ALLOWANCE', '', $money($t['trucking']), ''],
-                ['FUEL A/C (PLANTER ACCNT. APPLIED)', '', '(' . $money($t['fuel_ac']) . ')', ''],
+                // Grand total of the Planter Accnt. Applied report: loan + cash advance + others + fuel
+                ['FUEL A/C (PLANTER ACCNT. APPLIED)', '', '(' . $money($t['accounts']) . ')', ''],
                 ['TOTAL TRANSLOADING S.C', '', '(' . $money($t['additional']) . ')', ''],
             ]],
         ];
@@ -227,7 +230,7 @@
         <tr>
             <td class="in1">SERVICE CHARGE</td>
             <td>: SUGAR</td>
-            <td>{{ number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) }}/LKG (+7.00/TON, TRANS CODE 06/08/25/36/38)</td>
+            <td>{{ number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) }}/LKG (+7.00/NET TON, TRANS CODE 06/08/25/36/38)</td>
         </tr>
         <tr>
             <td></td>
