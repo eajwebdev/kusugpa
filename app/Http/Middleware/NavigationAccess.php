@@ -49,6 +49,13 @@ class NavigationAccess
         if (!$allowed && $required === 'approve-cash-advances') {
             $allowed = $user->hasAnyPermission(['create-cash-advances', 'process-cash-advance-payments']);
         }
+        // Deleting: anyone with access to cash advances / loans (create, approve or payments)
+        if (!$allowed && $request->routeIs('cash-advances.destroy')) {
+            $allowed = $user->hasAnyPermission(['approve-cash-advances', 'process-cash-advance-payments']);
+        }
+        if (!$allowed && $request->routeIs('loans.destroy')) {
+            $allowed = $user->hasAnyPermission(['approve-loans', 'process-loan-payments']);
+        }
         if (!$allowed) {
             if ($request->expectsJson() || $request->ajax()) {
                 return response()->json(['message' => 'You do not have permission to access this page.'], 403);

@@ -55,6 +55,12 @@ class LoanController extends Controller
                $this->user()->hasPermission('process-loan-payments');
     }
 
+    /** Anyone who handles loans (staff, managers, administrators) may delete one, in any status; it is logged */
+    private function canDeleteLoans(): bool
+    {
+        return $this->canProcessLoans() || $this->canApproveLoans();
+    }
+
     private function canManageSettings(): bool
     {
         $role = $this->currentRole();
@@ -90,7 +96,7 @@ class LoanController extends Controller
 
     public function index(Request $request)
     {
-        $query = Loan::with(['loanType', 'approvedByUser'])->withCount('attachments');
+        $query = Loan::with(['loanType', 'approvedByUser'])->withCount(['attachments', 'payments'])->withSum('payments as payments_total', 'amount');
 
         if ($request->search) {
             $search = $request->search;
@@ -131,6 +137,7 @@ class LoanController extends Controller
             'canCreate' => $this->canProcessLoans(),
             'canApprove' => $this->canApproveLoans(),
             'canManageSettings' => $this->canManageSettings(),
+            'canDelete' => $this->canDeleteLoans(),
         ];
 
         $maxTerm = (int) LoanSetting::get('max_loan_term_months', 24);
@@ -367,7 +374,7 @@ class LoanController extends Controller
             'canPay' => $this->canProcessLoans() && in_array($loan->status, ['approved', 'active']),
             'canUndoPayment' => $this->canProcessLoans() && in_array($loan->status, ['active', 'completed']),
             'canEditSchedule' => $this->canProcessLoans() && in_array($loan->status, ['pending', 'approved', 'active']),
-            'canDelete' => $this->canProcessLoans() && in_array($loan->status, ['pending', 'rejected']),
+            'canDelete' => $this->canDeleteLoans(),
         ];
 
         $monthlyRows = $loan->monthlyRows();
@@ -617,31 +624,54 @@ class LoanController extends Controller
         return response()->json(['message' => 'Monthly schedule saved.']);
     }
 
-    public function destroy(Loan $loan)
+    /**
+     * Anyone who handles loans, any status: removes the loan with its schedule, recorded payments and
+     * attachments (their files too). Logged with what was removed.
+     */
+    public function destroy(Request $request, Loan $loan)
     {
-        if (!$this->canProcessLoans()) {
+        if (!$this->canDeleteLoans()) {
             AuditLog::log('error', 'loans', 'Unauthorized loan deletion attempt for #' . $loan->loan_number);
-            abort(403, 'Unauthorized');
+            if ($request->expectsJson()) {
+                return response()->json(['message' => 'You do not have access to delete loans.'], 403);
+            }
+            abort(403, 'You do not have access to delete loans.');
         }
 
-        if (!in_array($loan->status, ['pending', 'rejected'])) {
-            return back()->with('error', 'Only pending or rejected loans can be deleted.');
-        }
-
+        $attachments = $loan->attachments()->get();
         $loanInfo = [
             'loan_number' => $loan->loan_number,
             'planter' => $loan->planter_name,
+            'planter_code' => $loan->planter_code,
+            'crop_year' => $loan->crop_year,
             'amount' => $loan->principal_amount,
+            'total' => $loan->total_amount,
             'status' => $loan->status,
+            'balance' => $loan->balance,
+            'installments_removed' => $loan->amortizations()->count(),
+            'payments_removed' => $loan->payments()->count(),
+            'payments_total' => round((float) $loan->payments()->sum('amount'), 2),
+            'attachments_removed' => $attachments->pluck('original_filename')->implode(', '),
         ];
 
-        $loan->amortizations()->delete();
-        $loan->delete();
+        DB::transaction(function () use ($loan) {
+            $loan->payments()->delete();
+            $loan->amortizations()->delete();
+            $loan->attachments()->delete();
+            $loan->delete();
+        });
+        // Files go once the records are gone
+        $attachments->each->deleteFile();
 
         AuditLog::log('delete', 'loans', 'Deleted loan #' . $loanInfo['loan_number'], $loanInfo);
 
-        return redirect()->route('loans.index')
-            ->with('success', 'Loan deleted successfully.');
+        $message = 'Loan #' . $loanInfo['loan_number'] . ' deleted with its schedule'
+            . ($loanInfo['payments_removed'] ? ' and ' . $loanInfo['payments_removed'] . ' recorded payment(s)' : '') . '.';
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $message]);
+        }
+
+        return redirect()->route('loans.index')->with('success', $message);
     }
 
     public function settings()

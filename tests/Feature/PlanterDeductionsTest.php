@@ -147,6 +147,7 @@ class PlanterDeductionsTest extends TestCase
         foreach ([
             '2026_05_10_093216_create_loans_table.php',
             '2026_10_22_000003_create_loan_payments_table.php',
+            '2026_05_10_140832_create_loan_attachments_table.php',
             '2026_05_30_151501_create_cash_advances_table.php',
             '2026_10_20_000003_add_receipt_fields_and_deductions_to_cash_advances.php',
             '2026_10_22_000000_add_weekly_schedule_to_cash_advances.php',
@@ -494,6 +495,27 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(0, PlanterProceeds::summary('20262027', 3, 3)->firstWhere('planter_code', '00123')['loan_deduction'], 0.001);
         $rows = $this->captureView('pdf.planter-accounts', 'planter-accounts-report.pdf', ['crop_year' => '20262027', 'week_from' => 4, 'week_to' => 4])['rows'];
         $this->assertEqualsWithDelta(7500, $rows->firstWhere('code', '00123')['loan'], 0.001);
+    }
+
+    public function test_active_loan_with_payments_and_attachment_can_be_deleted_and_is_logged(): void
+    {
+        DB::table('loan_types')->insert(['name' => 'Crop Production Loan']);
+        $this->postJson(route('loans.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
+            'amount' => 7500, 'week_no' => '4', 'date_created' => '2026-10-20'])->assertCreated();
+        $loan = \App\Models\Loan::first();
+        $this->postJson(route('loans.payments.store', $loan), ['month' => '2026-10', 'amount' => 2500, 'paid_date' => '2026-10-21', 'payment_method' => 'cash'])->assertOk();
+        \Illuminate\Support\Facades\Storage::fake(\App\Models\LoanAttachment::DISK);
+        \Illuminate\Support\Facades\Storage::disk(\App\Models\LoanAttachment::DISK)->put('loans/1/id.pdf', 'pdf');
+        DB::table('loan_attachments')->insert(['loan_id' => $loan->id, 'filename' => 'id.pdf', 'original_filename' => 'ID.pdf',
+            'file_path' => 'loans/1/id.pdf', 'mime_type' => 'application/pdf', 'file_size' => 3, 'uploaded_by' => 1]);
+
+        $this->deleteJson(route('loans.destroy', $loan))->assertOk();
+
+        $this->assertSame([0, 0, 0, 0], [DB::table('loans')->count(), DB::table('loan_amortizations')->count(),
+            DB::table('loan_payments')->count(), DB::table('loan_attachments')->count()]);
+        \Illuminate\Support\Facades\Storage::disk(\App\Models\LoanAttachment::DISK)->assertMissing('loans/1/id.pdf');
+        $log = DB::table('audit_logs')->where('action', 'delete')->where('module', 'loans')->first();
+        $this->assertSame(1, json_decode($log->details, true)['payments_removed']);
     }
 
     public function test_over_the_counter_cash_payment_gets_a_receipt_and_is_not_deducted_again(): void

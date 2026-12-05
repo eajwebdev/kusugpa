@@ -64,6 +64,12 @@ class CashAdvanceController extends Controller
         return $this->user()->hasPermission('manage-cash-advance-settings');
     }
 
+    /** Anyone who handles cash advances (staff, managers, administrators) may delete one; it is logged */
+    private function canDeleteCA(): bool
+    {
+        return $this->canProcessCA() || $this->canApproveCA();
+    }
+
     public function __construct()
     {
         $this->middleware(function ($request, $next) {
@@ -136,7 +142,7 @@ class CashAdvanceController extends Controller
             'canApprove' => $this->canApproveCA(),
             'canManageSettings' => $this->canManageSettings(),
             'canEditReceipt' => CaReceiptController::canManageReceipt($this->user()),
-            'canDelete' => $this->user()->isAdmin(),
+            'canDelete' => $this->canDeleteCA(),
         ];
         $signatoryDefaults = CaReceiptController::signatoryDefaults();
 
@@ -456,7 +462,7 @@ class CashAdvanceController extends Controller
             'canPayWeekly' => $this->canProcessCA() && in_array($cashAdvance->status, ['approved', 'active']),
             'canUndoPayment' => $this->canProcessCA() && in_array($cashAdvance->status, ['active', 'completed']),
             'canEditSchedule' => $this->canProcessCA() && in_array($cashAdvance->status, ['pending', 'approved', 'active']),
-            'canDelete' => $this->user()->isAdmin(),
+            'canDelete' => $this->canDeleteCA(),
         ];
 
         // Weekly cash advances: repayment follows the weekly schedule
@@ -894,25 +900,30 @@ class CashAdvanceController extends Controller
     }
 
     /**
-     * Administrators only, any status: removes the cash advance with its weekly schedule,
-     * recorded payments and monthly installments
+     * Anyone who handles cash advances, any status: removes the cash advance with its weekly schedule,
+     * recorded payments, monthly installments and adjustment history. Logged with what was removed.
      */
     public function destroy(Request $request, CashAdvance $cashAdvance)
     {
-        if (!$this->user()->isAdmin()) {
+        if (!$this->canDeleteCA()) {
             AuditLog::log('error', 'cash_advances', 'Unauthorized deletion attempt for #' . $cashAdvance->ca_number);
             if ($request->expectsJson()) {
-                return response()->json(['message' => 'Only administrators can delete cash advances.'], 403);
+                return response()->json(['message' => 'You do not have access to delete cash advances.'], 403);
             }
-            abort(403, 'Only administrators can delete cash advances.');
+            abort(403, 'You do not have access to delete cash advances.');
         }
 
         $caInfo = [
             'ca_number' => $cashAdvance->ca_number,
             'planter' => $cashAdvance->planter_name,
+            'planter_code' => $cashAdvance->planter_code,
+            'crop_year' => $cashAdvance->crop_year,
             'amount' => $cashAdvance->amount,
+            'interest' => $cashAdvance->interest_amount,
             'status' => $cashAdvance->status,
             'balance' => $cashAdvance->balance,
+            'cv_no' => $cashAdvance->cv_no,
+            'check_no' => $cashAdvance->check_no,
             'schedule_weeks' => $cashAdvance->deductions()->pluck('week_no')->implode(', '),
             'payments_removed' => CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->count(),
             'payments_total' => round((float) CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->sum('amount'), 2),
@@ -923,6 +934,7 @@ class CashAdvanceController extends Controller
             CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->delete();
             CashAdvanceDeduction::where('cash_advance_id', $cashAdvance->id)->delete();
             CashAdvanceAmortization::where('cash_advance_id', $cashAdvance->id)->delete();
+            $cashAdvance->adjustments()->delete();
             $cashAdvance->delete();
         });
 

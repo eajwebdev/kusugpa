@@ -51,11 +51,17 @@ class AuditLog extends Model
         });
     }
 
+    /** Opening, previewing, exporting or printing a page or report: not a transaction, so not logged */
+    public const NOT_LOGGED = ['view', 'preview', 'export', 'print'];
+
     /**
-     * Create an audit log entry
+     * Create an audit log entry for a transaction (null for page / report access, which is not logged)
      */
     public static function log($action, $module, $description, $details = null)
     {
+        if (in_array($action, self::NOT_LOGGED, true)) {
+            return null;
+        }
         $user = auth()->user();
         
         return self::create([
