@@ -48,12 +48,6 @@
                 @endphp
 
                 <div class="flex flex-wrap items-center gap-2">
-                    @if ($userPermissions['awaitingManager'])
-                        <span class="kp-badge kp-badge--amber text-xs py-1 px-2.5">
-                            <i class="fas fa-user-tie" aria-hidden="true"></i>
-                            Waiting for Manager approval ({{ \App\Support\ApprovalPolicy::thresholdLabel() }} or more)
-                        </span>
-                    @endif
                     @if ($userPermissions['canApprove'])
                         <button type="button" onclick="approveCA()" class="kp-btn kp-btn-primary text-xs">
                             <i class="fas fa-check mr-1.5" aria-hidden="true"></i> Approve Advance

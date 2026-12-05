@@ -41,7 +41,8 @@ class NavigationAccess
         if (!$allowed && $required === 'create-cash-advances') {
             $allowed = $user->hasPermission('process-cash-advance-payments');
         }
-        // Staff may approve / reject / activate below ₱50,000; the controller applies ApprovalPolicy by amount
+        // Staff may approve / reject / activate: cash advances of any amount, loans below ₱50,000 (LoanController
+        // applies ApprovalPolicy)
         if (!$allowed && $required === 'approve-loans') {
             $allowed = $user->hasAnyPermission(['create-loans', 'process-loan-payments']);
         }

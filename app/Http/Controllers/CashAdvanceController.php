@@ -17,7 +17,6 @@ use App\Models\User;
 use App\Models\AuditLog;
 use App\Models\PlanterProfile;
 use App\Services\CashAdvanceSchedule;
-use App\Support\ApprovalPolicy;
 use App\Support\TableFeed;
 use Carbon\Carbon;
 
@@ -242,9 +241,7 @@ class CashAdvanceController extends Controller
         $ca->created_by = auth()->id();
         $ca->calculateAmortization(); // interest, total and balance = amount + interest
 
-        $autoApprove = !ApprovalPolicy::needsManager($ca->amount);
-
-        DB::transaction(function () use ($ca, $schedule, $autoApprove) {
+        DB::transaction(function () use ($ca, $schedule) {
             $ca->save();
             foreach ($schedule as $row) {
                 $amount = round((float) ($row['amount'] ?? 0), 2);
@@ -258,10 +255,8 @@ class CashAdvanceController extends Controller
                     'amount' => $amount,
                 ]);
             }
-            // Below the manager threshold no approval step is needed
-            if ($autoApprove) {
-                $this->markApproved($ca, now()->toDateString());
-            }
+            // No approval step, whatever the amount
+            $this->markApproved($ca, now()->toDateString());
         });
 
         AuditLog::log('create', 'cash_advances', 'Created cash advance #' . $ca->ca_number, [
@@ -273,17 +268,14 @@ class CashAdvanceController extends Controller
             'term' => $ca->term_weeks ? $ca->term_weeks . ' weeks' : $ca->term_months . ' months',
             'monthly' => $ca->monthly_amortization,
             'weekly_schedule' => $schedule->map(fn ($r) => 'Wk ' . $r['week_no'] . ' = ' . ($r['amount'] ?? 0))->implode(', '),
-            'approval' => $autoApprove ? 'auto-approved (below ' . ApprovalPolicy::thresholdLabel() . ')' : 'awaiting manager approval',
+            'approval' => 'auto-approved',
         ]);
 
-        $message = 'Cash advance #' . $ca->ca_number . ($autoApprove
-            ? ' created and approved.'
-            : ' created. It is ' . ApprovalPolicy::thresholdLabel() . ' or more, so it waits for Manager approval.');
+        $message = 'Cash advance #' . $ca->ca_number . ' created and approved.';
 
         if ($request->ajax() || $request->expectsJson()) {
             return response()->json([
                 'message' => $message,
-                'auto_approved' => $autoApprove,
                 'cash_advance' => $ca
             ], 201);
         }
@@ -434,20 +426,18 @@ class CashAdvanceController extends Controller
     }
 
     /**
-     * Approve, reject or activate: Manager / Administrator for ₱50,000 and up,
-     * cash advance staff below that
+     * Approve, reject or activate a cash advance left pending from when ₱50,000 and up waited for a Manager:
+     * cash advance staff, any amount
      */
-    private function canDecide(CashAdvance $ca): bool
+    private function canDecide(): bool
     {
-        return ApprovalPolicy::canDecide($this->user(), $ca->amount, $this->canApproveCA() || $this->canProcessCA());
+        return $this->canApproveCA() || $this->canProcessCA();
     }
 
     private function denyDecision(CashAdvance $ca, string $action)
     {
         AuditLog::log('error', 'cash_advances', 'Unauthorized ' . $action . ' attempt for #' . $ca->ca_number);
-        abort(403, ApprovalPolicy::needsManager($ca->amount)
-            ? 'Cash advances of ' . ApprovalPolicy::thresholdLabel() . ' or more can only be ' . $action . 'd by a Manager or Administrator.'
-            : 'Unauthorized');
+        abort(403, 'Unauthorized');
     }
 
     public function show(CashAdvance $cashAdvance)
@@ -456,13 +446,11 @@ class CashAdvanceController extends Controller
             $q->orderBy('payment_number');
         }, 'approvedByUser', 'createdByUser']);
 
-        $canDecide = $this->canDecide($cashAdvance);
+        $canDecide = $this->canDecide();
         $userPermissions = [
             'canApprove' => $canDecide && $cashAdvance->status === 'pending',
             'canActivate' => $canDecide && $cashAdvance->status === 'approved',
             'canReject' => $canDecide && $cashAdvance->status === 'pending',
-            // ₱50,000 and up waits for a Manager / Administrator
-            'awaitingManager' => !$canDecide && $cashAdvance->status === 'pending' && ApprovalPolicy::needsManager($cashAdvance->amount),
             'canRecordPayment' => $this->canProcessCA() && $cashAdvance->status === 'active',
             // Weekly repayments can start once approved; the first payment activates the advance
             'canPayWeekly' => $this->canProcessCA() && in_array($cashAdvance->status, ['approved', 'active']),
@@ -498,7 +486,7 @@ class CashAdvanceController extends Controller
 
     public function approve(Request $request, CashAdvance $cashAdvance)
     {
-        if (!$this->canDecide($cashAdvance)) {
+        if (!$this->canDecide()) {
             $this->denyDecision($cashAdvance, 'approve');
         }
 
@@ -524,7 +512,7 @@ class CashAdvanceController extends Controller
 
     public function activate(CashAdvance $cashAdvance)
     {
-        if (!$this->canDecide($cashAdvance)) {
+        if (!$this->canDecide()) {
             $this->denyDecision($cashAdvance, 'activate');
         }
 
@@ -546,7 +534,7 @@ class CashAdvanceController extends Controller
 
     public function reject(Request $request, CashAdvance $cashAdvance)
     {
-        if (!$this->canDecide($cashAdvance)) {
+        if (!$this->canDecide()) {
             $this->denyDecision($cashAdvance, 'reject');
         }
 

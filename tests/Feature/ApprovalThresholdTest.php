@@ -12,8 +12,8 @@ use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
- * Cash advances and loans below ₱50,000 are approved on creation; ₱50,000 and up wait for a
- * Manager / Administrator. Cash advance interest is a flat amount x rate% repaid with the advance.
+ * Cash advances of any amount and loans below ₱50,000 are approved on creation; loans of ₱50,000 and up
+ * wait for a Manager / Administrator. Cash advance interest is a flat amount x rate% repaid with the advance.
  */
 class ApprovalThresholdTest extends TestCase
 {
@@ -136,8 +136,7 @@ class ApprovalThresholdTest extends TestCase
 
         // ₱10,000 at 3% → ₱300 interest, ₱10,300 repaid over the weeks
         $this->createCashAdvance(10000, 3, [3 => 5150, 4 => 5150])
-            ->assertCreated()
-            ->assertJson(['auto_approved' => true]);
+            ->assertCreated();
 
         $ca = CashAdvance::first();
         $this->assertSame('active', $ca->status);
@@ -217,23 +216,24 @@ class ApprovalThresholdTest extends TestCase
         $this->assertEquals([60000, 60600], [(float) $ca->refresh()->amount, (float) $ca->balance]);
     }
 
-    public function test_cash_advance_of_50000_waits_for_a_manager(): void
+    public function test_cash_advance_of_50000_or_more_needs_no_manager(): void
     {
-        $this->actingAs($this->userWith(['create-cash-advances', 'approve-cash-advances']));
+        $this->actingAs($this->userWith(['create-cash-advances']));
         $this->createCashAdvance(50000, 0, [3 => 25000, 4 => 25000])
-            ->assertCreated()
-            ->assertJson(['auto_approved' => false]);
+            ->assertCreated();
         $ca = CashAdvance::first();
-        $this->assertSame('pending', $ca->status);
+        $this->assertSame('active', $ca->status);
+        $this->assertNotNull($ca->approved_date);
 
-        // Staff, even with the approve permission, cannot approve ₱50,000 or more
-        $this->post(route('cash-advances.approve', $ca))->assertForbidden();
-        $this->post(route('cash-advances.reject', $ca))->assertForbidden();
-
-        // Managers still need cash advance access assigned to reach the module
-        $this->actingAs($this->userWith(['approve-cash-advances'], 'manager'));
+        // One left waiting from before: staff approve it too
+        $ca->update(['status' => 'pending']);
         $this->post(route('cash-advances.approve', $ca))->assertRedirect();
         $this->assertSame('active', $ca->fresh()->status);
+
+        // Without cash advance access it is still refused
+        $ca->update(['status' => 'pending']);
+        $this->actingAs($this->userWith([]));
+        $this->post(route('cash-advances.approve', $ca))->assertForbidden();
     }
 
     public function test_staff_can_approve_a_pending_cash_advance_below_threshold(): void
