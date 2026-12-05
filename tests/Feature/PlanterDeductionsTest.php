@@ -428,12 +428,6 @@ class PlanterDeductionsTest extends TestCase
         $details($ca, 1000, 1010)->assertStatus(422);
         $this->assertEquals(5000, (float) $ca->fresh()->amount);
 
-        // Staff may correct it below ₱50,000; raising it to ₱50,000 or more needs a Manager or Administrator
-        $staff = \Mockery::mock(User::class)->makePartial();
-        $staff->role = 'loan_officer';
-        $this->assertNotNull(\App\Services\CashAdvanceSchedule::changeAmount($ca->fresh(), 49999, $staff));
-        $this->expectException(\Illuminate\Validation\ValidationException::class);
-        \App\Services\CashAdvanceSchedule::changeAmount($ca->fresh(), 50000, $staff);
     }
 
     public function test_late_charge_is_recorded_and_shown_on_the_cash_advance(): void

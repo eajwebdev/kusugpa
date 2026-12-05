@@ -107,7 +107,7 @@ class CaReceiptController extends Controller
         // stored when the receipt dialog opened. Nothing is persisted until the
         // transaction below succeeds.
         $before = $cashAdvance->repayable();
-        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount, $this->user());
+        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount);
         $rate = round((float) $data['interest_rate'], 2);
         // Interest typed in pesos is kept while the amount and rate stay the same
         if ($amountChange || $rate !== round((float) $cashAdvance->interest_rate, 2)) {

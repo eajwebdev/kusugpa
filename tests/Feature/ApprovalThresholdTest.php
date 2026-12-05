@@ -200,6 +200,23 @@ class ApprovalThresholdTest extends TestCase
         $this->assertEqualsWithDelta(3, $ca->fresh()->interest_rate, 0.001);
     }
 
+    public function test_staff_can_correct_an_approved_advance_to_50000_or_more(): void
+    {
+        $this->actingAs($this->userWith(['create-cash-advances']));
+        $this->createCashAdvance(48000, 1, [3 => 48480])->assertCreated();
+        $ca = CashAdvance::firstOrFail();
+
+        $this->postJson(route('cash-advances.receipt.update', $ca), [
+            'amount' => 58000, 'interest_rate' => 1, 'deductions' => [['week_no' => '3', 'amount' => 58580]],
+        ])->assertOk();
+        $this->assertEquals([58000, 58580, 'active'], [(float) $ca->refresh()->amount, (float) $ca->balance, $ca->status]);
+
+        $this->postJson(route('cash-advances.schedule.update', $ca), [
+            'amount' => 60000, 'interest_amount' => 600, 'schedule' => [['week_no' => '3', 'amount' => 60600]],
+        ])->assertOk();
+        $this->assertEquals([60000, 60600], [(float) $ca->refresh()->amount, (float) $ca->balance]);
+    }
+
     public function test_cash_advance_of_50000_waits_for_a_manager(): void
     {
         $this->actingAs($this->userWith(['create-cash-advances', 'approve-cash-advances']));

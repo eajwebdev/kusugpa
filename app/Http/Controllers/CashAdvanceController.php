@@ -805,7 +805,7 @@ class CashAdvanceController extends Controller
             'repayable' => $cashAdvance->repayable(),
         ];
 
-        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount, $this->user());
+        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount);
 
         // The user may change the balance freely: the weeks' total is what is repaid. Beyond the advance and
         // its interest, the difference is kept as late charges / adjustments (1% per week unpaid, or any change).
