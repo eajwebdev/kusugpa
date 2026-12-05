@@ -150,6 +150,7 @@ class PlanterDeductionsTest extends TestCase
             '2026_05_30_151501_create_cash_advances_table.php',
             '2026_10_20_000003_add_receipt_fields_and_deductions_to_cash_advances.php',
             '2026_10_22_000000_add_weekly_schedule_to_cash_advances.php',
+            '2026_10_22_000001_add_receipt_signatories_to_cash_advances.php',
             '2026_10_22_000002_create_cash_advance_payments_table.php',
             '2026_10_24_000001_add_interest_amount_to_cash_advances.php',
             '2026_11_20_000000_add_adjustment_amount_to_cash_advances.php',
@@ -394,6 +395,45 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEquals(25, (float) $ca->interest_amount);
         $this->assertEquals(25, (float) $ca->adjustment_amount);
         $this->assertEquals(10050, $ca->repayable());
+    }
+
+    public function test_wrong_cash_advance_amount_can_be_corrected_after_saving(): void
+    {
+        $make = fn () => \App\Models\CashAdvance::find($this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123',
+            'planter_name' => 'DELA CRUZ, JUAN', 'amount' => 48000, 'week_no' => '4', 'date_created' => '2026-10-12'])->assertCreated()->json('cash_advance.id'));
+        $details = fn ($ca, $amount, $week) => $this->postJson(route('cash-advances.receipt.update', $ca), ['amount' => $amount, 'interest_rate' => 1,
+            'deductions' => [['week_no' => '4', 'amount' => $week]]]);
+
+        // ₱48,000 entered instead of ₱58,000, and only the week was changed to ₱58,580 (58,000 + 1%)
+        $ca = $make();
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['schedule' => [['week_no' => '4', 'amount' => 58580]]])->assertOk();
+        $this->assertEquals(10100, (float) $ca->fresh()->adjustment_amount);
+        // CA Receipt Details counts that adjustment, so the CV No. and the rest can be saved
+        $details($ca, 48000, 58580)->assertOk();
+        $this->assertEquals(10100, (float) $ca->fresh()->adjustment_amount);
+        // The corrected amount replaces the adjustment; the planter's voucher keeps the right deduction
+        $details($ca, 58000, 58580)->assertOk()->assertJsonPath('cash_advance.amount', fn ($v) => (float) $v === 58000.0);
+        $ca->refresh();
+        $this->assertEquals([58000, 580, 0, 58580], [(float) $ca->amount, (float) $ca->interest_amount, (float) $ca->adjustment_amount, (float) $ca->balance]);
+        $this->assertEqualsWithDelta(58580, PlanterProceeds::summary('20262027', 4, 4)->firstWhere('planter_code', '00123')['ca_deduction'], 0.001);
+        $this->assertSame('Advance amount changed: ₱48,000.00 → ₱58,000.00', $ca->adjustments()->first()->reason);
+
+        // From the schedule editor of the cash advance page
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['amount' => 5000, 'interest_amount' => 50, 'schedule' => [['week_no' => '4', 'amount' => 5050]]])->assertOk();
+        $this->assertEquals([5000, 0, 5050], [(float) $ca->refresh()->amount, (float) $ca->adjustment_amount, (float) $ca->balance]);
+
+        // Weeks that do not match the new amount, or less than what was already paid, are refused
+        $details($ca, 6000, 5050)->assertStatus(422);
+        $this->postJson(route('cash-advances.weekly-payments.store', $ca), ['week_no' => '4', 'amount' => 3000, 'paid_date' => '2026-10-20'])->assertOk();
+        $details($ca, 1000, 1010)->assertStatus(422);
+        $this->assertEquals(5000, (float) $ca->fresh()->amount);
+
+        // Staff may correct it below ₱50,000; raising it to ₱50,000 or more needs a Manager or Administrator
+        $staff = \Mockery::mock(User::class)->makePartial();
+        $staff->role = 'loan_officer';
+        $this->assertNotNull(\App\Services\CashAdvanceSchedule::changeAmount($ca->fresh(), 49999, $staff));
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        \App\Services\CashAdvanceSchedule::changeAmount($ca->fresh(), 50000, $staff);
     }
 
     public function test_late_charge_is_recorded_and_shown_on_the_cash_advance(): void

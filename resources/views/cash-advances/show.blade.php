@@ -619,7 +619,14 @@
                         <i class="fas fa-percent mr-1" aria-hidden="true"></i> <span x-text="lateNote"></span> Change any amount before saving.
                     </div>
                     <div class="mt-3 px-3 py-2 rounded-lg text-xs bg-[#F7FAF8] dark:bg-[#1A3324] border border-[#E3EBE5] dark:border-[#203A2B] space-y-1.5">
-                        <div class="flex justify-between"><span>Advance</span><span class="kp-num" x-text="'₱' + money(baseAmount)"></span></div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span>Advance</span>
+                            <span class="flex items-center gap-1.5">
+                                <button type="button" x-show="baseAmount !== origAmount" @click="setAmount(origAmount)" class="text-[11px] font-semibold text-[#005B2A] dark:text-[#52C97E] hover:underline">Undo</button>
+                                <input type="number" step="0.01" min="0.01" :value="baseAmount.toFixed(2)" @change="setAmount($event.target.value); $event.target.value = baseAmount.toFixed(2)"
+                                    class="kp-input py-0.5 px-2 text-xs text-right kp-num w-28" aria-label="Cash advance amount">
+                            </span>
+                        </div>
                         <div class="flex items-center justify-between gap-2">
                             <span>Interest <span class="text-[#52705F] dark:text-[#8AA895]" x-text="interestValue() === 0 ? '(waived)' : ''"></span></span>
                             <span class="flex items-center gap-1.5">
@@ -849,6 +856,8 @@
                     // Amount to repay now: advance + interest + late charges / adjustments
                     advanceAmount: {{ $cashAdvance->repayable() }},
                     baseAmount: {{ (float) $cashAdvance->amount }},
+                    origAmount: {{ (float) $cashAdvance->amount }},
+                    interestRate: {{ (float) $cashAdvance->interest_rate }},
                     origInterest: {{ (float) $cashAdvance->interest_amount }},
                     interest: '{{ number_format((float) $cashAdvance->interest_amount, 2, '.', '') }}',
                     reason: '',
@@ -907,6 +916,31 @@
                             row.amount = Math.max(0, (Math.round((parseFloat(row.amount) || 0) * 100) + diff) / 100).toFixed(2);
                         }
                     },
+                    // Correcting the advance: its interest follows the rate, and the difference goes on the last unpaid week
+                    setAmount(value) {
+                        const amount = Math.round((parseFloat(value) || 0) * 100) / 100;
+                        if (amount <= 0 || amount === this.baseAmount) return;
+                        const cents = n => Math.round((parseFloat(n) || 0) * 100);
+                        const total = cents(this.scheduleTotal());
+                        const adjustment = cents(this.adjustmentValue());
+                        this.baseAmount = amount;
+                        const interest = amount === this.origAmount ? this.origInterest : Math.round(amount * this.interestRate) / 100;
+                        this.interest = interest.toFixed(2);
+                        const base = cents(amount) + cents(interest);
+                        // The weeks were already changed to the right total: leave them
+                        if (total === base || !this.schedule.length) return;
+                        const open = this.schedule.filter(r => !(r.paid > 0));
+                        const row = open[open.length - 1] || this.schedule[this.schedule.length - 1];
+                        const diff = base + adjustment - total;
+                        if (cents(row.amount) + diff > 0 || open.length < 2) {
+                            row.amount = (Math.max(0, cents(row.amount) + diff) / 100).toFixed(2);
+                            return;
+                        }
+                        // Too much for one week: what is left is split over the unpaid weeks
+                        const left = Math.max(0, total + diff - this.schedule.filter(r => r.paid > 0).reduce((t, r) => t + cents(r.amount), 0));
+                        const each = Math.floor(left / open.length);
+                        open.forEach((r, i) => r.amount = ((i === open.length - 1 ? left - each * (open.length - 1) : each) / 100).toFixed(2));
+                    },
                     adjustmentValue() {
                         return Math.round((this.scheduleTotal() - this.baseAmount - this.interestValue()) * 100) / 100;
                     },
@@ -949,6 +983,7 @@
                     },
 
                     openSchedule() {
+                        this.baseAmount = this.origAmount;
                         this.interest = Number(this.origInterest).toFixed(2);
                         this.reason = '';
                         this.lateNote = '';
@@ -1003,6 +1038,7 @@
                         try {
                             const d = await this.request('{{ route('cash-advances.schedule.update', $cashAdvance) }}', 'POST', {
                                 schedule: this.schedule.map(r => ({ week_no: r.week_no, due_date: r.due_date || null, amount: Math.round((parseFloat(r.amount) || 0) * 100) / 100 })),
+                                amount: this.baseAmount,
                                 interest_amount: this.interestValue(),
                                 reason: this.reason,
                                 // Recorded in Late Payments & Adjustments

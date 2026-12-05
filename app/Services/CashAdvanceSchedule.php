@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Models\CashAdvance;
+use App\Models\User;
 use App\Models\WeekNo;
+use App\Support\ApprovalPolicy;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
@@ -14,6 +16,30 @@ use Illuminate\Validation\ValidationException;
  */
 class CashAdvanceSchedule
 {
+    /**
+     * Correct the advance amount on the model (not saved here). Returns what changed, for the history, or null.
+     * An approved advance raised to the manager threshold still needs a Manager or Administrator.
+     */
+    public static function changeAmount(CashAdvance $ca, $amount, User $user): ?string
+    {
+        $old = round((float) $ca->amount, 2);
+        $new = round((float) $amount, 2);
+        if ($old === $new) {
+            return null;
+        }
+        if (in_array($ca->status, ['rejected', 'cancelled'], true)) {
+            throw ValidationException::withMessages(['amount' => 'The amount of a ' . $ca->status . ' cash advance cannot be changed.']);
+        }
+        if ($ca->status !== 'pending' && ApprovalPolicy::needsManager($new) && !ApprovalPolicy::isManagerOrAdmin($user)) {
+            throw ValidationException::withMessages([
+                'amount' => 'Only a Manager or Administrator can change a cash advance to ' . ApprovalPolicy::thresholdLabel() . ' or more.',
+            ]);
+        }
+        $ca->amount = $new;
+
+        return 'Advance amount changed: ₱' . number_format($old, 2) . ' → ₱' . number_format($new, 2);
+    }
+
     /**
      * @param  Collection  $rows  [['week_no' => '4', 'amount' => 5000, 'due_date' => '2026-10-25' (optional)], ...]
      */

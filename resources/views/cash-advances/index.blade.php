@@ -225,7 +225,13 @@
                     </div>
 
                     <form @submit.prevent="saveReceiptDetails()" class="space-y-4">
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label for="receipt-amount" class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Cash Advance Amount (₱)</label>
+                                <input type="number" id="receipt-amount" x-model="receiptForm.amount" @input="receiptAmountChanged()"
+                                    step="0.01" min="0.01" required :disabled="receiptCA && ['rejected', 'cancelled'].includes(receiptCA.status)"
+                                    class="kp-input w-full text-right disabled:opacity-60" aria-describedby="receipt-interest-summary">
+                            </div>
                             <div>
                                 <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">CV No.</label>
                                 <input type="text" x-model="receiptForm.cv_no" placeholder="e.g. 00016625" class="kp-input w-full">
@@ -236,13 +242,14 @@
                             </div>
                             <div>
                                 <label class="block text-xs font-medium mb-1" style="color: var(--kp-muted)">Cash Advance Interest (%)</label>
-                                <input type="number" x-model="receiptForm.interest_rate" @input="if (!receiptManualSplit) splitReceiptDeductionsEvenly()"
+                                <input type="number" x-model="receiptForm.interest_rate" @input="receiptAmountChanged()"
                                     step="0.01" min="0" max="100" required
                                     class="kp-input w-full text-right" aria-describedby="receipt-interest-summary">
                             </div>
                         </div>
                         <p id="receipt-interest-summary" class="text-xs -mt-2" style="color: var(--kp-muted)">
                             Interest <span class="font-mono font-semibold" x-text="'₱' + formatNumber(receiptInterest)"></span>
+                            <span x-show="receiptAdjustment !== 0">· Late charges / adjustments <span class="font-mono font-semibold" x-text="(receiptAdjustment < 0 ? '-₱' : '₱') + formatNumber(Math.abs(receiptAdjustment))"></span></span>
                             · Total to repay <span class="font-mono font-semibold" style="color: var(--kp-text)" x-text="'₱' + formatNumber(receiptRepayable)"></span>
                         </p>
 
@@ -299,7 +306,8 @@
                                 <i class="fas fa-circle-xmark mr-1" aria-hidden="true"></i>
                                 Deduction weeks are <span x-text="scheduledTotal < receiptRepayable ? 'short' : 'over'"></span>
                                 by ₱<span x-text="formatNumber(Math.abs(receiptRepayable - scheduledTotal))"></span>.
-                                They must equal the amount to repay (advance + interest) before you can save.
+                                They must equal the total to repay before you can save.
+                                If the cash advance itself was entered wrong, correct the Cash Advance Amount above.
                             </p>
                         </div>
 
@@ -351,7 +359,7 @@
                     receiptSaving: false,
                     receiptCA: null,
                     receiptManualSplit: true,
-                    receiptForm: { interest_rate: '', cv_no: '', check_no: '', deductions: [], signatories: {} },
+                    receiptForm: { amount: '', interest_rate: '', cv_no: '', check_no: '', deductions: [], signatories: {} },
                     signatoryDefaults: @json($signatoryDefaults),
                     signatorySlots: [
                         { key: 'committee', label: 'Approved Loan Committee (By)' },
@@ -433,12 +441,32 @@
                     },
                     get receiptInterest() {
                         if (!this.receiptCA) return 0;
-                        return Math.round((parseFloat(this.receiptCA.amount) || 0) * (parseFloat(this.receiptForm.interest_rate) || 0)) / 100;
+                        const rate = parseFloat(this.receiptForm.interest_rate) || 0;
+                        // Interest typed in pesos is kept while the amount and rate stay the same
+                        if (!this.receiptAmountEdited && rate === (parseFloat(this.receiptCA.interest_rate) || 0)) {
+                            return parseFloat(this.receiptCA.interest_amount) || 0;
+                        }
+                        return Math.round((parseFloat(this.receiptForm.amount) || 0) * rate) / 100;
                     },
-                    // What the deduction weeks must add up to: the advance plus the edited interest
+                    get receiptAmountEdited() {
+                        return !!this.receiptCA && Math.round((parseFloat(this.receiptForm.amount) || 0) * 100) !== Math.round((parseFloat(this.receiptCA.amount) || 0) * 100);
+                    },
+                    // Late charges and balance changes made on the cash advance page. When the saved weeks already
+                    // equal the corrected amount plus its interest, the amount replaces the adjustment.
+                    get receiptAdjustment() {
+                        if (!this.receiptCA) return 0;
+                        const saved = (this.receiptCA.deductions || []).reduce((t, d) => t + Math.round((parseFloat(d.amount) || 0) * 100), 0);
+                        const base = Math.round(((parseFloat(this.receiptForm.amount) || 0) + this.receiptInterest) * 100);
+                        return this.receiptAmountEdited && saved === base ? 0 : (parseFloat(this.receiptCA.adjustment_amount) || 0);
+                    },
+                    // What the deduction weeks must add up to: advance + interest + late charges / adjustments
                     get receiptRepayable() {
                         if (!this.receiptCA) return 0;
-                        return Math.round(((parseFloat(this.receiptCA.amount) || 0) + this.receiptInterest) * 100) / 100;
+                        return Math.round(((parseFloat(this.receiptForm.amount) || 0) + this.receiptInterest + this.receiptAdjustment) * 100) / 100;
+                    },
+                    // The weeks follow the new amount or interest; a custom split of several weeks is left to the user
+                    receiptAmountChanged() {
+                        if (!this.receiptManualSplit || this.receiptForm.deductions.length === 1) this.splitReceiptDeductionsEvenly();
                     },
                     // Saving needs distinct weeks that add up to the amount to repay
                     get receiptCanSave() {
@@ -493,6 +521,7 @@
                     openReceiptDetails(ca) {
                         this.receiptCA = ca;
                         this.receiptForm = {
+                            amount: ca.amount,
                             interest_rate: ca.interest_rate ?? 0,
                             cv_no: ca.cv_no || '',
                             check_no: ca.check_no || '',

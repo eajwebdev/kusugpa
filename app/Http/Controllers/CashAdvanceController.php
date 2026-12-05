@@ -730,6 +730,8 @@ class CashAdvanceController extends Controller
             'schedule.*.week_no' => 'required|string|distinct',
             'schedule.*.due_date' => 'nullable|date',
             'schedule.*.amount' => 'required|numeric|min:0.01',
+            // The advance itself, when it was entered wrong
+            'amount' => 'nullable|numeric|min:0.01',
             // Interest can be changed or waived (0)
             'interest_amount' => 'nullable|numeric|min:0',
             'reason' => 'nullable|string|max:255',
@@ -753,6 +755,8 @@ class CashAdvanceController extends Controller
             'repayable' => $cashAdvance->repayable(),
         ];
 
+        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount, $this->user());
+
         // The user may change the balance freely: the weeks' total is what is repaid. Beyond the advance and
         // its interest, the difference is kept as late charges / adjustments (1% per week unpaid, or any change).
         if (array_key_exists('interest_amount', $data) && $data['interest_amount'] !== null) {
@@ -766,8 +770,8 @@ class CashAdvanceController extends Controller
         $cashAdvance->adjustment_amount = ($scheduledCents - $baseCents) / 100;
 
         CashAdvanceSchedule::validate($cashAdvance, $rows);
-        $changed = $before['interest'] != (float) $cashAdvance->interest_amount || $before['adjustment'] != (float) $cashAdvance->adjustment_amount;
-        DB::transaction(function () use ($cashAdvance, $rows, $data, $before, $changed) {
+        $changed = $amountChange || $before['interest'] != (float) $cashAdvance->interest_amount || $before['adjustment'] != (float) $cashAdvance->adjustment_amount;
+        DB::transaction(function () use ($cashAdvance, $rows, $data, $before, $changed, $amountChange) {
             $cashAdvance->save();
             CashAdvanceSchedule::apply($cashAdvance, $rows);
 
@@ -786,7 +790,7 @@ class CashAdvanceController extends Controller
                     'unpaid_amount' => round((float) $data['late']['unpaid'], 2),
                     'weeks_late' => (int) $data['late']['weeks_late'],
                     // What was actually added (the user may have changed the suggested charge before saving)
-                    'charge_amount' => $before['interest'] == (float) $cashAdvance->interest_amount
+                    'charge_amount' => !$amountChange && $before['interest'] == (float) $cashAdvance->interest_amount
                         ? round($cashAdvance->repayable() - $before['repayable'], 2)
                         : round((float) $data['late']['charge'], 2),
                 ]);
@@ -797,15 +801,15 @@ class CashAdvanceController extends Controller
                         . ': ₱' . number_format($before['interest'], 2) . ' → ₱' . number_format((float) $cashAdvance->interest_amount, 2)
                     : null;
                 $cashAdvance->adjustments()->create(array_merge($history, [
-                    'type' => $interestChanged ? 'interest' : 'adjustment',
+                    'type' => $interestChanged && !$amountChange ? 'interest' : 'adjustment',
                     'charge_amount' => round($cashAdvance->repayable() - $before['repayable'], 2),
-                    'reason' => trim(implode(' · ', array_filter([$what, $data['reason'] ?? null]))) ?: null,
+                    'reason' => trim(implode(' · ', array_filter([$amountChange, $what, $data['reason'] ?? null]))) ?: null,
                 ]));
             }
         });
         AuditLog::log('update', 'cash_advances', ($wasWeekly ? 'Updated weekly schedule of' : 'Switched to weekly schedule:') . ' cash advance #' . $cashAdvance->ca_number, [
             'weekly_schedule' => $rows->map(fn ($r) => 'Wk ' . $r['week_no'] . ' = ' . $r['amount'])->implode(', '),
-        ] + ($changed ? [
+        ] + ($amountChange ? ['amount' => $amountChange] : []) + ($changed ? [
             'interest' => $before['interest'] . ' -> ' . $cashAdvance->interest_amount . ((float) $cashAdvance->interest_amount == 0.0 ? ' (waived)' : ''),
             'late_charges_adjustments' => $before['adjustment'] . ' -> ' . $cashAdvance->adjustment_amount,
             'amount_to_repay' => $before['repayable'] . ' -> ' . $cashAdvance->repayable(),
