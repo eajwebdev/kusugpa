@@ -114,11 +114,13 @@ class CaReceiptController extends Controller
             $cashAdvance->interest_rate = $rate;
             $cashAdvance->interest_amount = CashAdvance::flatInterest($cashAdvance->amount, $rate);
         }
-        // The weeks were already changed to the right total, kept until now as an adjustment: the corrected
-        // amount replaces that adjustment
-        $base = round((float) $cashAdvance->amount + (float) $cashAdvance->interest_amount, 2);
-        if ($amountChange && round((float) $deductions->sum('amount'), 2) === $base) {
-            $cashAdvance->adjustment_amount = 0;
+        // Weeks that equal the advance + interest + recorded late charges: any other adjustment (a wrong
+        // amount typed into the schedule) is gone
+        $late = $cashAdvance->lateCharges();
+        $expected = round((float) $cashAdvance->amount + (float) $cashAdvance->interest_amount + $late, 2);
+        if (round((float) $deductions->sum('amount'), 2) === $expected && round((float) $cashAdvance->adjustment_amount, 2) !== $late) {
+            $cashAdvance->adjustment_amount = $late;
+            $amountChange ??= 'Deduction weeks corrected to the advance + interest' . ($late > 0 ? ' + late charges' : '');
         }
         CashAdvanceSchedule::validate($cashAdvance, $deductions);
 

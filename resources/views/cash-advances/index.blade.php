@@ -249,7 +249,7 @@
                         </div>
                         <p id="receipt-interest-summary" class="text-xs -mt-2" style="color: var(--kp-muted)">
                             Interest <span class="font-mono font-semibold" x-text="'₱' + formatNumber(receiptInterest)"></span>
-                            <span x-show="receiptAdjustment !== 0">· Late charges / adjustments <span class="font-mono font-semibold" x-text="(receiptAdjustment < 0 ? '-₱' : '₱') + formatNumber(Math.abs(receiptAdjustment))"></span></span>
+                            <span x-show="receiptLate > 0">· Late charges <span class="font-mono font-semibold" x-text="'₱' + formatNumber(receiptLate)"></span></span>
                             · Total to repay <span class="font-mono font-semibold" style="color: var(--kp-text)" x-text="'₱' + formatNumber(receiptRepayable)"></span>
                         </p>
 
@@ -306,8 +306,10 @@
                                 <i class="fas fa-circle-xmark mr-1" aria-hidden="true"></i>
                                 Deduction weeks are <span x-text="scheduledTotal < receiptRepayable ? 'short' : 'over'"></span>
                                 by ₱<span x-text="formatNumber(Math.abs(receiptRepayable - scheduledTotal))"></span>.
-                                They must equal the total to repay before you can save.
-                                If the cash advance itself was entered wrong, correct the Cash Advance Amount above.
+                                They should be ₱<span x-text="formatNumber(receiptRepayable)"></span>:
+                                ₱<span x-text="formatNumber(receiptForm.amount)"></span> advance + ₱<span x-text="formatNumber(receiptInterest)"></span> interest
+                                (<span x-text="parseFloat(receiptForm.interest_rate) || 0"></span>%)<span x-show="receiptLate > 0" x-text="' + ₱' + formatNumber(receiptLate) + ' late charges'"></span>.
+                                <span class="block mt-1">If the advance was entered wrong, correct the Cash Advance Amount above. If the week's amount is wrong, click Auto Split Evenly.</span>
                             </p>
                         </div>
 
@@ -451,18 +453,23 @@
                     get receiptAmountEdited() {
                         return !!this.receiptCA && Math.round((parseFloat(this.receiptForm.amount) || 0) * 100) !== Math.round((parseFloat(this.receiptCA.amount) || 0) * 100);
                     },
-                    // Late charges and balance changes made on the cash advance page. When the saved weeks already
-                    // equal the corrected amount plus its interest, the amount replaces the adjustment.
-                    get receiptAdjustment() {
+                    // Late charges recorded on the cash advance (1% per week late), as in CashAdvance::lateCharges()
+                    get receiptLate() {
                         if (!this.receiptCA) return 0;
-                        const saved = (this.receiptCA.deductions || []).reduce((t, d) => t + Math.round((parseFloat(d.amount) || 0) * 100), 0);
-                        const base = Math.round(((parseFloat(this.receiptForm.amount) || 0) + this.receiptInterest) * 100);
-                        return this.receiptAmountEdited && saved === base ? 0 : (parseFloat(this.receiptCA.adjustment_amount) || 0);
+                        return (this.receiptCA.adjustments || []).filter(a => a.type === 'late_charge').reduce((t, a) =>
+                            t + Math.max(0, Math.min(Math.round(a.charge_amount * 100), Math.round(a.unpaid_amount * a.weeks_late))), 0) / 100;
                     },
-                    // What the deduction weeks must add up to: advance + interest + late charges / adjustments
+                    // The weeks were saved on the cash advance page with another total: shown as a warning, and
+                    // the other details can still be saved after confirming
+                    get receiptSavedDifference() {
+                        if (!this.receiptCA || this.receiptBalanced || this.receiptAmountEdited) return false;
+                        const kept = (parseFloat(this.receiptCA.amount) || 0) + this.receiptInterest + (parseFloat(this.receiptCA.adjustment_amount) || 0);
+                        return Math.round(this.scheduledTotal * 100) === Math.round(kept * 100);
+                    },
+                    // What the deduction weeks should add up to: advance + interest + late charges
                     get receiptRepayable() {
                         if (!this.receiptCA) return 0;
-                        return Math.round(((parseFloat(this.receiptForm.amount) || 0) + this.receiptInterest + this.receiptAdjustment) * 100) / 100;
+                        return Math.round(((parseFloat(this.receiptForm.amount) || 0) + this.receiptInterest + this.receiptLate) * 100) / 100;
                     },
                     // The weeks follow the new amount or interest; a custom split of several weeks is left to the user
                     receiptAmountChanged() {
@@ -470,7 +477,7 @@
                     },
                     // Saving needs distinct weeks that add up to the amount to repay
                     get receiptCanSave() {
-                        return !this.receiptDuplicateWeeks.length && this.receiptBalanced;
+                        return !this.receiptDuplicateWeeks.length && (this.receiptBalanced || this.receiptSavedDifference);
                     },
                     get receiptBlockReason() {
                         if (this.receiptDuplicateWeeks.length) return 'Week ' + this.receiptDuplicateWeeks.join(', ') + ' is listed more than once.';
@@ -537,6 +544,21 @@
                         if (!this.receiptCanSave) {
                             Swal.fire({ icon: 'warning', title: 'Cannot save yet', text: this.receiptBlockReason });
                             return;
+                        }
+                        if (!this.receiptBalanced) {
+                            const over = this.scheduledTotal > this.receiptRepayable;
+                            const res = await Swal.fire({
+                                icon: 'warning',
+                                title: 'Wrong deduction amount?',
+                                text: 'The deduction weeks total ₱' + this.formatNumber(this.scheduledTotal) + ', ₱' + this.formatNumber(Math.abs(this.scheduledTotal - this.receiptRepayable))
+                                    + (over ? ' more' : ' less') + ' than the ₱' + this.formatNumber(this.receiptRepayable) + ' to repay. Save anyway?',
+                                showCancelButton: true,
+                                confirmButtonText: 'Save anyway',
+                                confirmButtonColor: '#dc2626',
+                                cancelButtonText: 'Go back and fix',
+                                focusCancel: true
+                            });
+                            if (!res.isConfirmed) return;
                         }
                         this.receiptSaving = true;
                         try {

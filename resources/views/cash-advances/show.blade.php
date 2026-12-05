@@ -225,6 +225,18 @@
                         </div>
                     </div>
 
+                    @php
+                        // More in the weeks than the advance, its interest and the recorded late charges: likely a wrong amount
+                        $lateTotal = $cashAdvance->lateCharges();
+                        $expectedTotal = round((float) $cashAdvance->amount + (float) $cashAdvance->interest_amount + $lateTotal, 2);
+                    @endphp
+                    @if (round($scheduledTotal - $expectedTotal, 2) > 0)
+                        <div class="px-5 py-2.5 text-xs border-b border-[#E3EBE5] dark:border-[#203A2B] bg-rose-50 text-rose-800 dark:bg-rose-950/30 dark:text-rose-300">
+                            <i class="fas fa-triangle-exclamation mr-1" aria-hidden="true"></i>
+                            <b>Check the amount:</b> the weeks total ₱{{ number_format($scheduledTotal, 2) }}, ₱{{ number_format($scheduledTotal - $expectedTotal, 2) }} more than the
+                            ₱{{ number_format($expectedTotal, 2) }} to repay (advance + interest{{ $lateTotal > 0 ? ' + late charges' : '' }}). Use Edit Schedule to correct the advance or the week.
+                        </div>
+                    @endif
                     @if (in_array($cashAdvance->status, ['pending', 'approved']))
                         <div class="px-5 py-2.5 text-xs border-b border-[#E3EBE5] dark:border-[#203A2B] bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                             <i class="fas fa-circle-info mr-1" aria-hidden="true"></i>
@@ -256,7 +268,7 @@
                                             @foreach ($adjustments->where('type', 'late_charge')->where('to_week', $row['week_no']) as $late)
                                                 <span class="block font-normal text-[11px] text-amber-700 dark:text-amber-300 whitespace-nowrap">
                                                     <i class="fas fa-arrow-turn-down mr-0.5" aria-hidden="true"></i>
-                                                    Wk {{ $late->from_week }} unpaid ₱{{ number_format($late->unpaid_amount, 2) }} + late ₱{{ number_format($late->charge_amount, 2) }}
+                                                    {{ $late->from_week === $late->to_week ? 'Paid late' : 'Wk ' . $late->from_week . ' unpaid' }} ₱{{ number_format($late->unpaid_amount, 2) }} + late ₱{{ number_format($late->charge_amount, 2) }}
                                                 </span>
                                             @endforeach
                                         </td>
@@ -340,7 +352,10 @@
                                         <tr>
                                             <td class="text-xs whitespace-nowrap">{{ $adj->created_at->format('M d, Y') }}</td>
                                             <td class="text-xs">
-                                                @if ($adj->type === 'late_charge')
+                                                @if ($adj->type === 'late_charge' && $adj->from_week === $adj->to_week)
+                                                    <span class="font-semibold">Week {{ $adj->from_week }} paid late</span>
+                                                    with 1% × {{ $adj->weeks_late }} week{{ $adj->weeks_late === 1 ? '' : 's' }}
+                                                @elseif ($adj->type === 'late_charge')
                                                     <span class="font-semibold">Week {{ $adj->from_week }} not paid</span> · moved to Week {{ $adj->to_week }}
                                                     with 1% × {{ $adj->weeks_late }} week{{ $adj->weeks_late === 1 ? '' : 's' }}
                                                 @elseif ($adj->type === 'interest')
@@ -646,6 +661,12 @@
                             <span class="kp-num text-[#005B2A] dark:text-[#52C97E]" x-text="'₱' + money(scheduleTotal())"></span>
                         </div>
                     </div>
+                    <div x-show="scheduleDifference() !== 0" class="mt-2 px-3 py-2 rounded-lg text-xs bg-rose-50 text-rose-800 dark:bg-rose-950/30 dark:text-rose-300" role="alert">
+                        <i class="fas fa-triangle-exclamation mr-1" aria-hidden="true"></i>
+                        <span x-text="differenceText()"></span>
+                        If the advance was entered wrong, correct Advance above. If the week's amount is wrong,
+                        <button type="button" @click="shiftWeeks(-scheduleDifference())" class="font-semibold underline" x-text="'set the weeks to ₱' + money(expectedTotal())"></button>.
+                    </div>
                     <div class="mt-2">
                         <input type="text" x-model="reason" maxlength="255" class="kp-input w-full py-1.5 text-xs" placeholder="Reason for the change (optional, kept in the audit trail)">
                     </div>
@@ -725,6 +746,18 @@
                         <div>
                             <label class="block text-xs font-semibold text-[#52705F] dark:text-[#8AA895] uppercase tracking-wider mb-1.5">Remarks</label>
                             <input type="text" x-model="form.remarks" maxlength="255" class="kp-input w-full" placeholder="Optional, e.g. paid at the office">
+                        </div>
+                        <!-- Cash after the due date: same 1% per week late as the Late Charge button -->
+                        <div x-show="payWeeksLate() > 0" class="px-3 py-2 rounded-lg text-xs bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300 space-y-1.5">
+                            <div class="flex justify-between gap-2">
+                                <span>Late charge: 1% × <span x-text="payWeeksLate()"></span> week<span x-show="payWeeksLate() > 1">s</span> late</span>
+                                <span class="kp-num font-semibold" x-text="'₱' + money(payLateCharge())"></span>
+                            </div>
+                            <div class="flex justify-between gap-2 font-bold">
+                                <span>Cash to collect</span>
+                                <span class="kp-num" x-text="'₱' + money((parseFloat(form.amount) || 0) + payLateCharge())"></span>
+                            </div>
+                            <label class="flex items-center gap-2"><input type="checkbox" x-model="form.waive_late"> Waive the late charge</label>
                         </div>
                         <div class="flex items-center justify-end gap-3 pt-3 border-t border-[#E3EBE5] dark:border-[#203A2B]">
                             <button type="button" @click="payModal = false" class="kp-btn kp-btn-secondary text-xs">Cancel</button>
@@ -858,6 +891,8 @@
                     baseAmount: {{ (float) $cashAdvance->amount }},
                     origAmount: {{ (float) $cashAdvance->amount }},
                     interestRate: {{ (float) $cashAdvance->interest_rate }},
+                    // Late charges already recorded (1% per week late)
+                    lateCharges: {{ $cashAdvance->lateCharges() }},
                     origInterest: {{ (float) $cashAdvance->interest_amount }},
                     interest: '{{ number_format((float) $cashAdvance->interest_amount, 2, '.', '') }}',
                     reason: '',
@@ -920,18 +955,33 @@
                     setAmount(value) {
                         const amount = Math.round((parseFloat(value) || 0) * 100) / 100;
                         if (amount <= 0 || amount === this.baseAmount) return;
-                        const cents = n => Math.round((parseFloat(n) || 0) * 100);
-                        const total = cents(this.scheduleTotal());
-                        const adjustment = cents(this.adjustmentValue());
                         this.baseAmount = amount;
                         const interest = amount === this.origAmount ? this.origInterest : Math.round(amount * this.interestRate) / 100;
                         this.interest = interest.toFixed(2);
-                        const base = cents(amount) + cents(interest);
-                        // The weeks were already changed to the right total: leave them
-                        if (total === base || !this.schedule.length) return;
+                        this.shiftWeeks(-this.scheduleDifference());
+                    },
+                    // What the weeks should total: advance + interest + late charges
+                    expectedTotal() {
+                        return Math.round((this.baseAmount + this.interestValue() + this.lateCharges + (this.lateInfo ? this.lateInfo.charge : 0)) * 100) / 100;
+                    },
+                    scheduleDifference() {
+                        return Math.round((this.scheduleTotal() - this.expectedTotal()) * 100) / 100;
+                    },
+                    differenceText() {
+                        const diff = this.scheduleDifference();
+                        const late = this.lateCharges + (this.lateInfo ? this.lateInfo.charge : 0);
+                        return 'The weeks total ₱' + this.money(this.scheduleTotal()) + ', ₱' + this.money(Math.abs(diff)) + (diff > 0 ? ' more' : ' less')
+                            + ' than the ₱' + this.money(this.expectedTotal()) + ' to repay (₱' + this.money(this.baseAmount) + ' advance + ₱' + this.money(this.interestValue()) + ' interest'
+                            + (late > 0 ? ' + ₱' + this.money(late) + ' late charges' : '') + ').';
+                    },
+                    // Add an amount to (or take it off) the last unpaid week
+                    shiftWeeks(amount) {
+                        const cents = n => Math.round((parseFloat(n) || 0) * 100);
+                        const diff = cents(amount);
+                        if (!diff || !this.schedule.length) return;
+                        const total = cents(this.scheduleTotal());
                         const open = this.schedule.filter(r => !(r.paid > 0));
                         const row = open[open.length - 1] || this.schedule[this.schedule.length - 1];
-                        const diff = base + adjustment - total;
                         if (cents(row.amount) + diff > 0 || open.length < 2) {
                             row.amount = (Math.max(0, cents(row.amount) + diff) / 100).toFixed(2);
                             return;
@@ -1034,6 +1084,19 @@
                         return '';
                     },
                     async saveSchedule() {
+                        if (this.scheduleDifference() !== 0) {
+                            const res = await Swal.fire({
+                                icon: 'warning',
+                                title: 'Wrong amount?',
+                                text: this.differenceText() + ' Save anyway?',
+                                showCancelButton: true,
+                                confirmButtonText: 'Save anyway',
+                                confirmButtonColor: '#dc2626',
+                                cancelButtonText: 'Go back and fix',
+                                focusCancel: true
+                            });
+                            if (!res.isConfirmed) return;
+                        }
                         this.saving = true;
                         try {
                             const d = await this.request('{{ route('cash-advances.schedule.update', $cashAdvance) }}', 'POST', {
@@ -1072,8 +1135,23 @@
                             reference: '',
                             remarks: '',
                             payment_method: 'voucher',
+                            waive_late: false,
                         };
                         this.payModal = true;
+                    },
+                    // Weeks late of a cash payment, as in CashAdvance::weeksLate()
+                    payWeeksLate() {
+                        const w = this.weeks.find(x => x.week_no === this.form.week_no);
+                        const paid = this.form.paid_date;
+                        if (!w || !paid || this.form.payment_method !== 'cash') return 0;
+                        const due = w.due_date || this.weekEnd(w.week_no);
+                        if (!due || paid <= due) return 0;
+                        const from = this.cropWeeks.findIndex(c => c.week_no === w.week_no);
+                        const to = this.cropWeeks.findIndex(c => c.week_end && c.week_end >= paid);
+                        return from < 0 || to < 0 ? Math.ceil((new Date(paid) - new Date(due)) / 604800000) : Math.max(1, to - from);
+                    },
+                    payLateCharge() {
+                        return this.form.waive_late ? 0 : Math.round((parseFloat(this.form.amount) || 0) * this.payWeeksLate()) / 100;
                     },
                     async request(url, method, body) {
                         const r = await fetch(url, {

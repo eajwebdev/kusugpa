@@ -83,7 +83,8 @@ class CashAdvanceController extends Controller
 
     public function index(Request $request)
     {
-        $query = CashAdvance::with(['approvedByUser', 'deductions'])
+        // Late charges: so CA Receipt Details can tell them from a wrong amount in the weeks
+        $query = CashAdvance::with(['approvedByUser', 'deductions', 'adjustments' => fn ($q) => $q->where('type', 'late_charge')])
             ->withCount('payments')
             ->withSum('payments as payments_total', 'amount');
 
@@ -633,6 +634,8 @@ class CashAdvanceController extends Controller
             'remarks' => 'nullable|string|max:255',
             // voucher: taken off the Check Voucher; cash: paid over the counter (gets a receipt)
             'payment_method' => 'nullable|in:voucher,cash',
+            // Cash paid after the due date carries the late charge unless waived
+            'waive_late' => 'nullable|boolean',
         ]);
         $method = $data['payment_method'] ?? 'voucher';
 
@@ -647,14 +650,27 @@ class CashAdvanceController extends Controller
             ]);
         }
 
-        $payment = DB::transaction(function () use ($cashAdvance, $data, $amount, $method) {
+        // Cash over the counter after the week's due date: 1% of what is paid for each week late, as with the
+        // Late Charge button. Voucher payments are taken off the week's own proceeds, so they are not late here.
+        $weeksLate = $method === 'cash'
+            ? $cashAdvance->weeksLate($week['week_no'], $week['due_date'], Carbon::parse($data['paid_date'])->toDateString()) : 0;
+        $waived = $weeksLate > 0 && !empty($data['waive_late']);
+        $lateCharge = $waived ? 0.0 : round($amount * $weeksLate / 100, 2);
+
+        $payment = DB::transaction(function () use ($cashAdvance, $data, $amount, $method, $weeksLate, $lateCharge) {
+            $repayable = $cashAdvance->repayable();
+            if ($lateCharge > 0) {
+                // The charge is added to the week and paid with it, so what is left of the week stays the same
+                $cashAdvance->deductions()->where('week_no', (string) $data['week_no'])->increment('amount', $lateCharge);
+                $cashAdvance->adjustment_amount = round((float) $cashAdvance->adjustment_amount + $lateCharge, 2);
+            }
             // The first payment on an approved advance activates it
             if ($cashAdvance->status === 'approved') {
                 $cashAdvance->status = 'active';
             }
             $payment = $cashAdvance->payments()->create([
                 'week_no' => (string) $data['week_no'],
-                'amount' => $amount,
+                'amount' => round($amount + $lateCharge, 2),
                 'payment_method' => $method,
                 'paid_date' => $data['paid_date'],
                 'reference' => $data['reference'] ?? null,
@@ -665,6 +681,21 @@ class CashAdvanceController extends Controller
             if ($method === 'cash') {
                 $payment->update(['receipt_no' => 'CA-OR-' . str_pad((string) $payment->id, 6, '0', STR_PAD_LEFT)]);
             }
+            if ($lateCharge > 0) {
+                $cashAdvance->adjustments()->create([
+                    'type' => 'late_charge',
+                    'from_week' => (string) $data['week_no'],
+                    'to_week' => (string) $data['week_no'],
+                    'unpaid_amount' => $amount,
+                    'weeks_late' => $weeksLate,
+                    'charge_amount' => $lateCharge,
+                    'repayable_before' => $repayable,
+                    'repayable_after' => $cashAdvance->repayable(),
+                    // Found by the receipt number when the payment is undone
+                    'reason' => self::lateReceiptReason($payment),
+                    'created_by' => auth()->id(),
+                ]);
+            }
             $cashAdvance->syncWeeklyBalance();
 
             return $payment;
@@ -674,20 +705,35 @@ class CashAdvanceController extends Controller
             'payment_method' => $method,
             'receipt_no' => $payment->receipt_no,
             'week_no' => $data['week_no'],
-            'amount_paid' => $amount,
+            'amount_paid' => round($amount + $lateCharge, 2),
+            'late_charge' => $weeksLate > 0 ? $lateCharge . ' (1% x ' . $weeksLate . ' week(s) late' . ($waived ? ', waived' : '') . ')' : null,
             'paid_date' => $data['paid_date'],
             'reference' => $data['reference'] ?? null,
             'remaining_balance' => $cashAdvance->balance,
         ]);
 
         return response()->json([
-            'message' => ($method === 'cash' ? 'Over-the-counter cash payment' : 'Payment') . ' of ₱' . number_format($amount, 2) . ' recorded for Week ' . $data['week_no'] . '.'
+            'message' => ($method === 'cash' ? 'Over-the-counter cash payment' : 'Payment') . ' of ₱' . number_format($amount + $lateCharge, 2) . ' recorded for Week ' . $data['week_no']
+                . ($lateCharge > 0 ? ' (with ₱' . number_format($lateCharge, 2) . ' late charge: 1% x ' . $weeksLate . ' week' . ($weeksLate > 1 ? 's' : '') . ' late)' : '') . '.'
                 . ($method === 'cash' ? ' Receipt ' . $payment->receipt_no . ' is ready to print; it is no longer deducted on that week\'s voucher.' : '')
                 . ($cashAdvance->status === 'completed' ? ' The cash advance is now fully paid.' : ''),
             'balance' => $cashAdvance->balance,
             'status' => $cashAdvance->status,
             'receipt_url' => $method === 'cash' ? route('cash-advances.payments.receipt', [$cashAdvance, $payment]) : null,
         ]);
+    }
+
+    private static function lateReceiptReason(CashAdvancePayment $payment): string
+    {
+        return 'Paid over the counter · Receipt ' . $payment->receipt_no;
+    }
+
+    /** The late charge paid with an over-the-counter payment, if any */
+    private static function lateChargeOf(CashAdvance $ca, CashAdvancePayment $payment)
+    {
+        return $payment->receipt_no
+            ? $ca->adjustments()->where('type', 'late_charge')->where('reason', self::lateReceiptReason($payment))->first()
+            : null;
     }
 
     /**
@@ -697,6 +743,8 @@ class CashAdvanceController extends Controller
     {
         abort_unless((int) $payment->cash_advance_id === (int) $cashAdvance->id && $payment->payment_method === 'cash', 404);
 
+        $late = self::lateChargeOf($cashAdvance, $payment);
+
         return \App\Support\PaymentReceipt::stream([
             'title' => 'CASH ADVANCE PAYMENT',
             'receipt_no' => $payment->receipt_no,
@@ -704,7 +752,9 @@ class CashAdvanceController extends Controller
             'planter_name' => $cashAdvance->planter_name,
             'planter_code' => $cashAdvance->planter_code,
             'account' => 'Cash Advance #' . $cashAdvance->ca_number,
-            'applied_to' => 'Week ' . $payment->week_no . ' (crop year ' . $cashAdvance->crop_year . ')',
+            'applied_to' => 'Week ' . $payment->week_no . ' (crop year ' . $cashAdvance->crop_year . ')'
+                . ($late ? ': ₱' . number_format($late->unpaid_amount, 2) . ' + late charge ₱' . number_format($late->charge_amount, 2)
+                    . ' (1% x ' . $late->weeks_late . ' week' . ($late->weeks_late > 1 ? 's' : '') . ')' : ''),
             'amount' => (float) $payment->amount,
             'balance_after' => (float) $cashAdvance->balance,
             'reference' => $payment->reference,
@@ -828,7 +878,7 @@ class CashAdvanceController extends Controller
         if (!$this->canProcessCA()) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
-        abort_unless($payment->cash_advance_id === $cashAdvance->id, 404);
+        abort_unless((int) $payment->cash_advance_id === (int) $cashAdvance->id, 404);
         if (!in_array($cashAdvance->status, ['active', 'completed'])) {
             return response()->json(['message' => 'Payments can only be undone on an active or completed cash advance.'], 422);
         }
@@ -836,6 +886,12 @@ class CashAdvanceController extends Controller
         $info = ['week_no' => $payment->week_no, 'amount' => $payment->amount, 'paid_date' => $payment->paid_date?->format('Y-m-d'), 'reference' => $payment->reference];
 
         DB::transaction(function () use ($cashAdvance, $payment) {
+            // The late charge paid with it goes too
+            if ($late = self::lateChargeOf($cashAdvance, $payment)) {
+                $cashAdvance->deductions()->where('week_no', (string) $payment->week_no)->decrement('amount', $late->charge_amount);
+                $cashAdvance->adjustment_amount = round((float) $cashAdvance->adjustment_amount - $late->charge_amount, 2);
+                $late->delete();
+            }
             $payment->delete();
             $cashAdvance->syncWeeklyBalance();
         });

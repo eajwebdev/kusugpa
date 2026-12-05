@@ -160,6 +160,35 @@ class CashAdvance extends Model
     }
 
     /**
+     * Late charges recorded on the advance (1% per week late). Anything else in adjustment_amount is a
+     * difference typed into the weekly schedule, which may be a wrong amount.
+     */
+    public function lateCharges(): float
+    {
+        return round((float) $this->adjustments->where('type', 'late_charge')
+            ->sum(fn ($a) => max(0, min($a->charge_amount, round($a->unpaid_amount * $a->weeks_late / 100, 2)))), 2);
+    }
+
+    /**
+     * Crop weeks from the schedule week to the week of the payment; 0 when paid on or before the due date
+     */
+    public function weeksLate(string $weekNo, ?string $dueDate, string $paidDate): int
+    {
+        $weeks = WeekNo::where('crop_year', $this->crop_year)->orderByRaw('CAST(week_no AS UNSIGNED) ASC')->get(['week_no', 'week_end_date'])
+            ->map(fn ($w) => ['week_no' => (string) $w->week_no, 'end' => $w->week_end_date ? substr((string) $w->week_end_date, 0, 10) : null])->values();
+        $from = $weeks->search(fn ($w) => $w['week_no'] === $weekNo);
+        $due = $dueDate ?: ($from === false ? null : $weeks[$from]['end']);
+        if (!$due || $paidDate <= $due) {
+            return 0;
+        }
+        $to = $weeks->search(fn ($w) => $w['end'] && $w['end'] >= $paidDate);
+
+        return $from === false || $to === false
+            ? (int) ceil(\Carbon\Carbon::parse($due)->diffInDays($paidDate) / 7)
+            : max(1, $to - $from);
+    }
+
+    /**
      * Charges the flat interest; total and balance are amount + interest, split evenly over the months
      */
     public function calculateAmortization()

@@ -536,6 +536,64 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(0, PlanterProceeds::summary('20262027', 4, 4)->firstWhere('planter_code', '00123')['loan_deduction'], 0.001);
     }
 
+    public function test_late_cash_payment_over_the_counter_carries_one_percent_per_week(): void
+    {
+        $this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
+            'date_created' => '2026-10-12', 'amount' => 10000, 'week_no' => '3'])->assertCreated();
+        $ca = \App\Models\CashAdvance::first();
+        $pay = fn (array $data) => $this->postJson(route('cash-advances.weekly-payments.store', $ca), $data + ['week_no' => '3', 'payment_method' => 'cash']);
+
+        // Week 3 is due Oct 18. ₱4,000 paid in cash in week 4: one week late, ₱40 charge, ₱4,040 received
+        $pay(['amount' => 4000, 'paid_date' => '2026-10-20'])->assertOk();
+        $payment = $ca->payments()->first();
+        $this->assertEquals(4040, (float) $payment->amount);
+        $this->assertEquals([40, 40, 6100], [(float) $ca->refresh()->adjustment_amount, $ca->lateCharges(), (float) $ca->balance]);
+        $this->assertEqualsWithDelta(6100, PlanterProceeds::summary('20262027', 3, 3)->firstWhere('planter_code', '00123')['ca_deduction'], 0.001);
+        $this->get(route('cash-advances.payments.receipt', [$ca, $payment]))->assertOk();
+
+        // Undone: the charge goes with it
+        $this->deleteJson(route('cash-advances.weekly-payments.destroy', [$ca, $payment]))->assertOk();
+        $this->assertEquals([0, 0, 10100], [(float) $ca->refresh()->adjustment_amount, $ca->lateCharges(), (float) $ca->balance]);
+
+        // Waived, and off the voucher: no charge
+        $pay(['amount' => 1000, 'paid_date' => '2026-10-20', 'waive_late' => true])->assertOk();
+        $pay(['amount' => 100, 'paid_date' => '2026-10-20', 'payment_method' => 'voucher'])->assertOk();
+        $this->assertEquals([0, 9000], [(float) $ca->refresh()->adjustment_amount, (float) $ca->balance]);
+
+        // The rest paid in full, two listed weeks later: 2%
+        $pay(['amount' => 9000, 'paid_date' => '2026-12-01'])->assertOk()->assertJsonPath('status', 'completed');
+        $this->assertEquals([180, 0], [(float) $ca->refresh()->adjustment_amount, (float) $ca->balance]);
+    }
+
+    public function test_wrong_week_amount_is_flagged_and_can_be_set_back_but_late_charges_stay(): void
+    {
+        $this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
+            'date_created' => '2026-10-12', 'amount' => 48000, 'week_no' => '3'])->assertCreated();
+        $ca = \App\Models\CashAdvance::first();
+        // Week 3 not paid: moved to week 4 with ₱484.80, then a wrong amount typed in the week
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['schedule' => [['week_no' => '4', 'amount' => 48964.80]],
+            'late' => ['from_week' => '3', 'to_week' => '4', 'unpaid' => 48480, 'weeks_late' => 1, 'charge' => 484.80]])->assertOk();
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['schedule' => [['week_no' => '4', 'amount' => 58580]]])->assertOk();
+        $this->assertEquals(484.80, $ca->fresh()->lateCharges());
+
+        if (!Schema::hasTable('crop_year')) {
+            Schema::create('crop_year', function (Blueprint $table) {
+                $table->id();
+                $table->string('crop_year');
+                $table->timestamps();
+            });
+        }
+        $warning = '₱9,615.20 more than the';
+        $this->assertStringContainsString($warning, $this->get(route('cash-advances.show', $ca))->assertOk()->getContent());
+
+        // Set back from CA Receipt Details: only the late charge is left
+        $save = fn ($amount) => $this->postJson(route('cash-advances.receipt.update', $ca), ['interest_rate' => 1, 'deductions' => [['week_no' => '4', 'amount' => $amount]]]);
+        $save(48480)->assertStatus(422);
+        $save(48964.80)->assertOk();
+        $this->assertEquals([484.80, 48964.80], [(float) $ca->refresh()->adjustment_amount, (float) $ca->balance]);
+        $this->assertStringNotContainsString('Check the amount:', $this->get(route('cash-advances.show', $ca))->getContent());
+    }
+
     public function test_voucher_register_lists_each_voucher_with_its_service_charge_and_totals(): void
     {
         $this->buyAtWeek('4');
