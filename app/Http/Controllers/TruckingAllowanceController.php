@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\TruckingAllowance;
 use App\Models\AuditLog;
+use App\Models\ConsolidatedUpload;
+use App\Services\PlanterProfileSync;
 use App\Support\LedgerPdf;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\DB;
@@ -50,10 +52,39 @@ class TruckingAllowanceController extends Controller
                 'last_page' => $uploads->lastPage(),
                 'total' => $uploads->total(),
                 'per_page' => $uploads->perPage(),
+                'missing' => $request->crop_year ? $this->missingPlanters($request) : null,
             ]);
         }
         
         return view('reports.trucking-allowance', compact('uploads', 'totals'));
+    }
+
+    /**
+     * Planters with trucking allowance tons (Trucking Allowance Report) but no Trucking Summary row in the same
+     * week: rows skipped by the upload. Their net tons are left out of the vouchers' 7.00/net ton service charge.
+     */
+    private function missingPlanters(Request $request): ?array
+    {
+        $key = fn ($row) => (int) $row->week_no . '|' . PlanterProfileSync::key($row->planter_code);
+
+        $here = TruckingAllowance::query();
+        $this->applyPeriod($here, $request);
+        $here = $here->get(['week_no', 'planter_code']);
+        // Weeks not uploaded here at all are not "skipped rows"
+        $weeks = $here->map(fn ($row) => (int) $row->week_no)->flip();
+        $have = $here->map($key)->flip();
+
+        $report = ConsolidatedUpload::query()->where('ta_wt', '>', 0);
+        $this->applyPeriod($report, $request);
+        $missing = $report->orderBy('planter_name')->get(['week_no', 'planter_code', 'planter_name', 'ta_wt'])
+            ->filter(fn ($row) => $weeks->has((int) $row->week_no) && !$have->has($key($row)));
+
+        return $missing->isEmpty() ? null : [
+            'count' => $missing->count(),
+            'tons' => round($missing->sum(fn ($row) => (float) $row->ta_wt), 3),
+            'weeks' => $missing->map(fn ($row) => (int) $row->week_no)->unique()->sort()->implode(', '),
+            'names' => $missing->map(fn ($row) => trim($row->planter_name))->unique()->take(40)->implode(' · '),
+        ];
     }
 
     public function getFilters()

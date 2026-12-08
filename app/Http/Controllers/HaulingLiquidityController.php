@@ -186,8 +186,7 @@ class HaulingLiquidityController extends Controller
                 'week_end_date' => $w->week_end_date ? Carbon::parse($w->week_end_date)->toDateString() : null,
             ]);
 
-        // Payees are typed (hauler / driver / truck owner); a name matching a planter links it for Cash Adv. and Fuel deductions
-        $planters = PlanterProfile::orderBy('planter_name')->get(['planter_code', 'planter_name', 'status']);
+        // Payees are typed (hauler / driver / truck owner)
         $payeeNames = HaulingLiquidation::where('payee_name', '!=', '')
             ->distinct()
             ->orderBy('payee_name')
@@ -197,7 +196,7 @@ class HaulingLiquidityController extends Controller
         $canManage = $this->canManage();
 
         return view('hauling-liquidity.show', compact(
-            'hauler', 'latest', 'cropYears', 'weeks', 'planters', 'payeeNames', 'truckCodes', 'canManage'
+            'hauler', 'latest', 'cropYears', 'weeks', 'payeeNames', 'truckCodes', 'canManage'
         ));
     }
 
@@ -303,7 +302,7 @@ class HaulingLiquidityController extends Controller
             'payee_name.required' => 'Enter the payee name.',
         ]);
 
-        // Same as saving the entry: a name matching a planter links it for Cash Adv. / Fuel
+        // Same as saving the entry: a name matching a planter keeps the planter code
         $payeeName = trim(preg_replace('/\s+/', ' ', $data['payee_name']));
         $planter = PlanterProfile::whereRaw('LOWER(TRIM(planter_name)) = ?', [mb_strtolower($payeeName)])->first();
 
@@ -332,27 +331,6 @@ class HaulingLiquidityController extends Controller
         AuditLog::log('delete', 'hauling_liquidity', 'Deleted hauling liquidation for ' . $payee, ['hauler' => $hauler]);
 
         return response()->json(['message' => 'Liquidation deleted']);
-    }
-
-    /**
-     * Deductions owed by a planter for one crop year + week, used to fill the LESS rows:
-     *  - Cash Adv.     from the deduction weeks of approved/active cash advances (Cash Advances > All Cash Advances > receipt details)
-     *  - Fuel Account  from the weekly Fuel Allowance upload
-     */
-    public function autoDeductions(Request $request)
-    {
-        $this->authorizeManage();
-
-        $data = $request->validate([
-            'planter_code' => 'required|string',
-            'crop_year' => 'required|string',
-            'week_no' => 'required|string',
-        ]);
-
-        // Same lookup the TLS upload uses when it generates entries
-        return response()->json(
-            TlsHaulingLiquidationGenerator::deductionsFor($data['planter_code'], $data['crop_year'], $data['week_no'])
-        );
     }
 
     // ==================== PDF SLIPS ====================
@@ -442,7 +420,7 @@ class HaulingLiquidityController extends Controller
             ]);
         }
 
-        // Link to a planter only when the typed name matches one, so their Cash Adv. / Fuel still apply
+        // Keep the planter code when the typed name matches a planter (for search only; no accounts are pulled from it)
         $payeeName = trim(preg_replace('/\s+/', ' ', $data['payee_name']));
         $planter = PlanterProfile::whereRaw('LOWER(TRIM(planter_name)) = ?', [mb_strtolower($payeeName)])->first();
 

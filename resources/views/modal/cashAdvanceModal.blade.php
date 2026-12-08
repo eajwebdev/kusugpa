@@ -73,13 +73,9 @@
                     </div>
                 </div>
 
-                <!-- Approval route, by amount -->
-                <div x-show="hasAmount()" x-cloak class="flex items-start gap-2 px-3 py-2 rounded-lg text-xs"
-                    :class="needsManager() ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300' : 'bg-[#EAF5ED] text-[#005B2A] dark:bg-[#1A3324] dark:text-[#52C97E]'">
-                    <i class="fas mt-0.5" :class="needsManager() ? 'fa-user-tie' : 'fa-circle-check'" aria-hidden="true"></i>
-                    <span x-text="needsManager()
-                        ? 'This advance is ' + thresholdLabel + ' or more. It will wait as Pending until a Manager or Administrator approves it.'
-                        : 'Below ' + thresholdLabel + ': no approval needed. The advance is approved as soon as you submit it.'"></span>
+                <div x-show="hasAmount()" x-cloak class="flex items-start gap-2 px-3 py-2 rounded-lg text-xs bg-[#EAF5ED] text-[#005B2A] dark:bg-[#1A3324] dark:text-[#52C97E]">
+                    <i class="fas fa-circle-check mt-0.5" aria-hidden="true"></i>
+                    <span>No approval needed. The advance is approved as soon as you submit it.</span>
                 </div>
 
                 <!-- Weekly Payment Schedule -->
@@ -240,9 +236,6 @@
             manualSplit: false,
             purpose: '',
             submitting: false,
-            // ApprovalPolicy: from this amount up, a Manager or Administrator approves
-            threshold: {{ \App\Support\ApprovalPolicy::MANAGER_THRESHOLD }},
-            thresholdLabel: @json(\App\Support\ApprovalPolicy::thresholdLabel()),
 
             init() {
                 this.cropYear = this.defaultCropYear();
@@ -273,9 +266,6 @@
             },
             repayable() {
                 return this.toCents(this.toCents(this.amount) + this.interest());
-            },
-            needsManager() {
-                return this.toCents(this.amount) >= this.threshold;
             },
 
             updatePlanterName() {
@@ -423,7 +413,7 @@
 
                     await Swal.fire({
                         icon: 'success',
-                        title: data.auto_approved ? 'Approved!' : 'Submitted for Approval',
+                        title: 'Approved!',
                         text: data.message,
                         timer: 2600,
                         showConfirmButton: false

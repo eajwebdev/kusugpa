@@ -182,6 +182,12 @@
                                         class="kp-btn kp-btn-secondary py-1 px-2.5 text-xs inline-flex items-center gap-1">
                                         <i class="fas fa-eye text-[11px]"></i> View
                                     </a>
+                                    @if ($userPermissions['canDelete'])
+                                        <button type="button" @click="deleteLoan(loan)" class="p-1.5 rounded-md hover:bg-[var(--kp-surface-2)] text-xs text-red-500 align-middle"
+                                            title="Delete loan" aria-label="Delete loan">
+                                            <i class="fas fa-trash" aria-hidden="true"></i>
+                                        </button>
+                                    @endif
                                 </td>
                             </tr>
                         </template>
@@ -341,14 +347,42 @@
                             rejected: 'kp-badge kp-badge-rose',
                             cancelled: 'kp-badge kp-badge-rose',
                         };
-                        return classes[status] || 'kp-badge kp-badge-neutral';
-                    },
-
                     formatNumber(num) {
                         return parseFloat(num || 0).toLocaleString('en-US', {
                             minimumFractionDigits: 2,
                             maximumFractionDigits: 2
                         });
+                    },
+                    // Any status: the schedule, payments and attachments go with it (logged)
+                    async deleteLoan(loan) {
+                        const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+                        const payments = parseInt(loan.payments_count) || 0;
+                        const res = await Swal.fire({
+                            icon: 'warning',
+                            title: 'Delete loan?',
+                            html: 'Loan <b>' + esc(loan.loan_number) + '</b> of ' + esc(loan.planter_name) + ' (₱' + this.formatNumber(loan.principal_amount)
+                                + ', ' + esc(loan.status) + ') will be permanently deleted with its schedule'
+                                + (payments ? ', <b>' + payments + ' recorded payment' + (payments > 1 ? 's' : '') + ' (₱' + this.formatNumber(loan.payments_total) + ')</b>' : '')
+                                + (parseInt(loan.attachments_count) ? ' and its attachments' : '') + '. This cannot be undone.',
+                            showCancelButton: true,
+                            confirmButtonText: 'Delete',
+                            confirmButtonColor: '#dc2626',
+                            cancelButtonText: 'Cancel',
+                            focusCancel: true
+                        });
+                        if (!res.isConfirmed) return;
+                        try {
+                            const r = await fetch('/loans/' + loan.id, {
+                                method: 'DELETE',
+                                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content }
+                            });
+                            const d = await r.json();
+                            if (!r.ok) throw new Error(d.message || 'Request failed');
+                            this.feed.remove(loan.id);
+                            Swal.fire({ icon: 'success', title: 'Deleted', text: d.message, timer: 2000, showConfirmButton: false });
+                        } catch (e) {
+                            Swal.fire({ icon: 'error', title: 'Error', text: e.message });
+                        }
                     },
 
                     formatDate(date) {

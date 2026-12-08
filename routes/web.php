@@ -171,7 +171,6 @@ Route::middleware(['login_auth', 'navigation.access'])->group(function () {
 
     // Hauling Liquidity - writes use POST only (shared hosts may block PUT/DELETE)
     Route::get('/hauling-liquidity', [HaulingLiquidityController::class, 'index'])->name('hauling-liquidity.index');
-    Route::get('/hauling-liquidity/auto-deductions', [HaulingLiquidityController::class, 'autoDeductions'])->name('hauling-liquidity.auto-deductions');
     Route::post('/hauling-liquidity/haulers', [HaulingLiquidityController::class, 'storeHauler'])->name('hauling-liquidity.haulers.store');
     Route::post('/hauling-liquidity/haulers/{hauler}/update', [HaulingLiquidityController::class, 'updateHauler'])->name('hauling-liquidity.haulers.update');
     Route::post('/hauling-liquidity/haulers/{hauler}/toggle', [HaulingLiquidityController::class, 'toggleHauler'])->name('hauling-liquidity.haulers.toggle');

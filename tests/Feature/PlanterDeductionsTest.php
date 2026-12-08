@@ -147,9 +147,11 @@ class PlanterDeductionsTest extends TestCase
         foreach ([
             '2026_05_10_093216_create_loans_table.php',
             '2026_10_22_000003_create_loan_payments_table.php',
+            '2026_05_10_140832_create_loan_attachments_table.php',
             '2026_05_30_151501_create_cash_advances_table.php',
             '2026_10_20_000003_add_receipt_fields_and_deductions_to_cash_advances.php',
             '2026_10_22_000000_add_weekly_schedule_to_cash_advances.php',
+            '2026_10_22_000001_add_receipt_signatories_to_cash_advances.php',
             '2026_10_22_000002_create_cash_advance_payments_table.php',
             '2026_10_24_000001_add_interest_amount_to_cash_advances.php',
             '2026_11_20_000000_add_adjustment_amount_to_cash_advances.php',
@@ -396,6 +398,39 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEquals(10050, $ca->repayable());
     }
 
+    public function test_wrong_cash_advance_amount_can_be_corrected_after_saving(): void
+    {
+        $make = fn () => \App\Models\CashAdvance::find($this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123',
+            'planter_name' => 'DELA CRUZ, JUAN', 'amount' => 48000, 'week_no' => '4', 'date_created' => '2026-10-12'])->assertCreated()->json('cash_advance.id'));
+        $details = fn ($ca, $amount, $week) => $this->postJson(route('cash-advances.receipt.update', $ca), ['amount' => $amount, 'interest_rate' => 1,
+            'deductions' => [['week_no' => '4', 'amount' => $week]]]);
+
+        // ₱48,000 entered instead of ₱58,000, and only the week was changed to ₱58,580 (58,000 + 1%)
+        $ca = $make();
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['schedule' => [['week_no' => '4', 'amount' => 58580]]])->assertOk();
+        $this->assertEquals(10100, (float) $ca->fresh()->adjustment_amount);
+        // CA Receipt Details counts that adjustment, so the CV No. and the rest can be saved
+        $details($ca, 48000, 58580)->assertOk();
+        $this->assertEquals(10100, (float) $ca->fresh()->adjustment_amount);
+        // The corrected amount replaces the adjustment; the planter's voucher keeps the right deduction
+        $details($ca, 58000, 58580)->assertOk()->assertJsonPath('cash_advance.amount', fn ($v) => (float) $v === 58000.0);
+        $ca->refresh();
+        $this->assertEquals([58000, 580, 0, 58580], [(float) $ca->amount, (float) $ca->interest_amount, (float) $ca->adjustment_amount, (float) $ca->balance]);
+        $this->assertEqualsWithDelta(58580, PlanterProceeds::summary('20262027', 4, 4)->firstWhere('planter_code', '00123')['ca_deduction'], 0.001);
+        $this->assertSame('Advance amount changed: ₱48,000.00 → ₱58,000.00', $ca->adjustments()->first()->reason);
+
+        // From the schedule editor of the cash advance page
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['amount' => 5000, 'interest_amount' => 50, 'schedule' => [['week_no' => '4', 'amount' => 5050]]])->assertOk();
+        $this->assertEquals([5000, 0, 5050], [(float) $ca->refresh()->amount, (float) $ca->adjustment_amount, (float) $ca->balance]);
+
+        // Weeks that do not match the new amount, or less than what was already paid, are refused
+        $details($ca, 6000, 5050)->assertStatus(422);
+        $this->postJson(route('cash-advances.weekly-payments.store', $ca), ['week_no' => '4', 'amount' => 3000, 'paid_date' => '2026-10-20'])->assertOk();
+        $details($ca, 1000, 1010)->assertStatus(422);
+        $this->assertEquals(5000, (float) $ca->fresh()->amount);
+
+    }
+
     public function test_late_charge_is_recorded_and_shown_on_the_cash_advance(): void
     {
         $this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
@@ -462,6 +497,27 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(7500, $rows->firstWhere('code', '00123')['loan'], 0.001);
     }
 
+    public function test_active_loan_with_payments_and_attachment_can_be_deleted_and_is_logged(): void
+    {
+        DB::table('loan_types')->insert(['name' => 'Crop Production Loan']);
+        $this->postJson(route('loans.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
+            'amount' => 7500, 'week_no' => '4', 'date_created' => '2026-10-20'])->assertCreated();
+        $loan = \App\Models\Loan::first();
+        $this->postJson(route('loans.payments.store', $loan), ['month' => '2026-10', 'amount' => 2500, 'paid_date' => '2026-10-21', 'payment_method' => 'cash'])->assertOk();
+        \Illuminate\Support\Facades\Storage::fake(\App\Models\LoanAttachment::DISK);
+        \Illuminate\Support\Facades\Storage::disk(\App\Models\LoanAttachment::DISK)->put('loans/1/id.pdf', 'pdf');
+        DB::table('loan_attachments')->insert(['loan_id' => $loan->id, 'filename' => 'id.pdf', 'original_filename' => 'ID.pdf',
+            'file_path' => 'loans/1/id.pdf', 'mime_type' => 'application/pdf', 'file_size' => 3, 'uploaded_by' => 1]);
+
+        $this->deleteJson(route('loans.destroy', $loan))->assertOk();
+
+        $this->assertSame([0, 0, 0, 0], [DB::table('loans')->count(), DB::table('loan_amortizations')->count(),
+            DB::table('loan_payments')->count(), DB::table('loan_attachments')->count()]);
+        \Illuminate\Support\Facades\Storage::disk(\App\Models\LoanAttachment::DISK)->assertMissing('loans/1/id.pdf');
+        $log = DB::table('audit_logs')->where('action', 'delete')->where('module', 'loans')->first();
+        $this->assertSame(1, json_decode($log->details, true)['payments_removed']);
+    }
+
     public function test_over_the_counter_cash_payment_gets_a_receipt_and_is_not_deducted_again(): void
     {
         $planter = ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN', 'date_created' => '2026-10-12'];
@@ -496,6 +552,64 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(0, PlanterProceeds::summary('20262027', 4, 4)->firstWhere('planter_code', '00123')['loan_deduction'], 0.001);
     }
 
+    public function test_late_cash_payment_over_the_counter_carries_one_percent_per_week(): void
+    {
+        $this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
+            'date_created' => '2026-10-12', 'amount' => 10000, 'week_no' => '3'])->assertCreated();
+        $ca = \App\Models\CashAdvance::first();
+        $pay = fn (array $data) => $this->postJson(route('cash-advances.weekly-payments.store', $ca), $data + ['week_no' => '3', 'payment_method' => 'cash']);
+
+        // Week 3 is due Oct 18. ₱4,000 paid in cash in week 4: one week late, ₱40 charge, ₱4,040 received
+        $pay(['amount' => 4000, 'paid_date' => '2026-10-20'])->assertOk();
+        $payment = $ca->payments()->first();
+        $this->assertEquals(4040, (float) $payment->amount);
+        $this->assertEquals([40, 40, 6100], [(float) $ca->refresh()->adjustment_amount, $ca->lateCharges(), (float) $ca->balance]);
+        $this->assertEqualsWithDelta(6100, PlanterProceeds::summary('20262027', 3, 3)->firstWhere('planter_code', '00123')['ca_deduction'], 0.001);
+        $this->get(route('cash-advances.payments.receipt', [$ca, $payment]))->assertOk();
+
+        // Undone: the charge goes with it
+        $this->deleteJson(route('cash-advances.weekly-payments.destroy', [$ca, $payment]))->assertOk();
+        $this->assertEquals([0, 0, 10100], [(float) $ca->refresh()->adjustment_amount, $ca->lateCharges(), (float) $ca->balance]);
+
+        // Waived, and off the voucher: no charge
+        $pay(['amount' => 1000, 'paid_date' => '2026-10-20', 'waive_late' => true])->assertOk();
+        $pay(['amount' => 100, 'paid_date' => '2026-10-20', 'payment_method' => 'voucher'])->assertOk();
+        $this->assertEquals([0, 9000], [(float) $ca->refresh()->adjustment_amount, (float) $ca->balance]);
+
+        // The rest paid in full, two listed weeks later: 2%
+        $pay(['amount' => 9000, 'paid_date' => '2026-12-01'])->assertOk()->assertJsonPath('status', 'completed');
+        $this->assertEquals([180, 0], [(float) $ca->refresh()->adjustment_amount, (float) $ca->balance]);
+    }
+
+    public function test_wrong_week_amount_is_flagged_and_can_be_set_back_but_late_charges_stay(): void
+    {
+        $this->postJson(route('cash-advances.quick'), ['crop_year' => '20262027', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN',
+            'date_created' => '2026-10-12', 'amount' => 48000, 'week_no' => '3'])->assertCreated();
+        $ca = \App\Models\CashAdvance::first();
+        // Week 3 not paid: moved to week 4 with ₱484.80, then a wrong amount typed in the week
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['schedule' => [['week_no' => '4', 'amount' => 48964.80]],
+            'late' => ['from_week' => '3', 'to_week' => '4', 'unpaid' => 48480, 'weeks_late' => 1, 'charge' => 484.80]])->assertOk();
+        $this->postJson(route('cash-advances.schedule.update', $ca), ['schedule' => [['week_no' => '4', 'amount' => 58580]]])->assertOk();
+        $this->assertEquals(484.80, $ca->fresh()->lateCharges());
+
+        if (!Schema::hasTable('crop_year')) {
+            Schema::create('crop_year', function (Blueprint $table) {
+                $table->id();
+                $table->string('crop_year');
+                $table->timestamps();
+            });
+        }
+        $warning = '₱9,615.20 more than the';
+        $this->assertStringContainsString($warning, $this->get(route('cash-advances.show', $ca))->assertOk()->getContent());
+
+        // Set back from CA Receipt Details: only the late charge is left
+        $save = fn ($amount) => $this->postJson(route('cash-advances.receipt.update', $ca), ['interest_rate' => 1, 'deductions' => [['week_no' => '4', 'amount' => $amount]]]);
+        $save(48480)->assertStatus(422);
+        $save(48964.80)->assertOk();
+        $this->assertEquals([484.80, 48964.80], [(float) $ca->refresh()->adjustment_amount, (float) $ca->balance]);
+        $this->assertStringNotContainsString('Check the amount:', $this->get(route('cash-advances.show', $ca))->getContent());
+    }
+
     public function test_voucher_register_lists_each_voucher_with_its_service_charge_and_totals(): void
     {
         $this->buyAtWeek('4');
@@ -508,8 +622,8 @@ class PlanterDeductionsTest extends TestCase
 
         $data = $this->captureView('pdf.voucher-register', 'voucher.register', ['batch_id' => $batch]);
         $row = $data['rows']->firstWhere('code', '00123');
-        // Two quedans of 10 LKg: 20 x 8.00 = 160; 10 tons x 7.00 = 70 (code 06 only)
-        $this->assertEqualsWithDelta(160, $row['svc_sugar'], 0.001);
+        // Two quedans of 10 LKg: 20 x 10.00 = 200; 10 tons x 7.00 = 70 (code 06 only)
+        $this->assertEqualsWithDelta(200, $row['svc_sugar'], 0.001);
         $this->assertEqualsWithDelta(70, $row['svc_addl'], 0.001);
         $this->assertEqualsWithDelta($data['rows']->sum('net_paid'), $data['totals']['net_paid'], 0.001);
     }
@@ -673,6 +787,10 @@ class PlanterDeductionsTest extends TestCase
     public function test_consolidated_proceeds_and_deductions_adds_up_the_week(): void
     {
         $this->createDeduction('fuel', 300, [3 => 100, 4 => 200])->assertCreated();
+        $this->createDeduction('others', 50, [4 => 50])->assertCreated();
+        foreach (['08' => 10.111, '01' => 20] as $code => $net) {
+            DB::table('trucking_allowance')->insert(['crop_year' => '20262027', 'week_no' => '4', 'planter_code' => '00123', 'planter_name' => 'DELA CRUZ, JUAN', 'net_cane' => $net, 'ta_amount' => 0, 'trans_code' => $code]);
+        }
 
         $planter = $this->captureView('pdf.proceeds-deductions', 'proceeds-deductions-report.pdf', [
             'crop_year' => '20262027', 'week_no' => 4,
@@ -682,12 +800,26 @@ class PlanterDeductionsTest extends TestCase
         ]);
         $t = $data['t'];
 
+        // The price the week's quedans B were computed at; no molasses, no price
+        $this->assertEquals(['min' => 1000, 'max' => 1000], $data['prices']['quedan_b']);
+        $this->assertNull($data['prices']['molasses']);
+
         // Same week totals as the per planter report
         $this->assertEqualsWithDelta($planter['quedan'], $t['sugar'], 0.01);
         $this->assertEqualsWithDelta($planter['molasses'], $t['molasses'], 0.01);
         $this->assertEqualsWithDelta(200, $t['fuel_ac'], 0.001);
-        // Quedan & molasses total - deductions/liens & other charges + net trucking allowance - fuel A/C - transloading S.C
-        $this->assertEqualsWithDelta($t['gross'] - $t['deductions'] + $t['trucking'] - $t['fuel_ac'] - $t['additional'], $t['net'], 0.01);
+        // Grand total of Planter Accnt. Applied: fuel 200 + others 50
+        $accounts = $this->captureView('pdf.planter-accounts', 'planter-accounts-report.pdf', ['crop_year' => '20262027', 'week_from' => 4, 'week_to' => 4]);
+        $this->assertEqualsWithDelta(250, $t['accounts'], 0.001);
+        $this->assertEqualsWithDelta($accounts['rows']->sum('total'), $t['accounts'], 0.001);
+        $this->assertEqualsWithDelta($t['gross'] - $t['deductions'], $t['net_before'], 0.01);
+        // Net tons of the TLS trans codes x 7.00 (10.111 t only; trans code 01 is not charged), and the total of the vouchers' Service Charge
+        $this->assertEqualsWithDelta(70.78, $t['additional'], 0.001);
+        $this->assertEqualsWithDelta(10.111, $data['transloadingTons'], 0.0001);
+        $vouchers = PlanterProceeds::summary('20262027', 4, 4)->map(fn ($r) => PlanterProceeds::compute($r));
+        $this->assertEqualsWithDelta($vouchers->sum(fn ($p) => round($p['quedanTotalServiceCharge'], 2) + round($p['molasses_service'], 2)), $t['service'] + $t['additional'], 0.001);
+        // Quedan & molasses total - deductions/liens & other charges + net trucking allowance - accounts applied - transloading S.C
+        $this->assertEqualsWithDelta($t['gross'] - $t['deductions'] + $t['trucking'] - $t['accounts'] - $t['additional'], $t['net'], 0.01);
         $this->assertEqualsWithDelta($data['volumes']['sugar_gross'] - $data['volumes']['labor'], $data['volumes']['sugar_net'], 0.001);
     }
 
@@ -780,8 +912,9 @@ class PlanterDeductionsTest extends TestCase
         $data = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]);
         $this->assertSame('DELA CRUZ, JUAN', $data['summaryData'][0]['planter_name']);
         $html = view('pdf.voucher', $data)->render();
-        $this->assertStringContainsString('MARIA DELA CRUZ', $html);
-        $this->assertStringNotContainsString('DELA CRUZ, JUAN', $html);
+        // The check is made out to the authorized person; the voucher above keeps the planter's name
+        $this->assertSame(1, substr_count($html, 'MARIA DELA CRUZ'));
+        $this->assertSame(1, substr_count($html, 'DELA CRUZ, JUAN'));
 
         // A receiver set on the voucher itself wins over the profile
         $this->patchJson(route('voucher.batches.receiver', [$batch, $item]), ['receiver_name' => 'Edwin Abril'])->assertOk();
@@ -814,8 +947,9 @@ class PlanterDeductionsTest extends TestCase
         $all = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch]);
         $this->assertCount(1, $all['summaryData']);
         $html = view('pdf.voucher', $all)->render();
-        // Printed in capitals as the payee on the voucher and on the check
-        $this->assertSame(2, substr_count($html, 'EDWIN ABRIL'));
+        // Printed in capitals as the payee of the check; the voucher above keeps the planter's name
+        $this->assertSame(1, substr_count($html, 'EDWIN ABRIL'));
+        $this->assertSame(1, substr_count($html, 'DELA CRUZ, JUAN'));
 
         // One voucher of the group prints alone
         $one = $this->captureView('pdf.voucher', 'voucher.pdf', ['batch_id' => $batch, 'item_id' => $item]);
@@ -823,7 +957,7 @@ class PlanterDeductionsTest extends TestCase
         $this->assertEqualsWithDelta(20, $one['summaryData'][0]['sugar_lkg'], 0.001);
         $html = view('pdf.voucher', $one)->render();
         $this->assertStringContainsString('EDWIN ABRIL', $html);
-        $this->assertStringNotContainsString('DELA CRUZ, JUAN', $html);
+        $this->assertSame(1, substr_count($html, 'DELA CRUZ, JUAN'));
 
         // A blank name prints the planter again
         $this->patchJson(route('voucher.batches.receiver', [$batch, $item]), ['receiver_name' => ''])->assertOk();

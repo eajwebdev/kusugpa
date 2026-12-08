@@ -191,7 +191,7 @@ class ProceedsDeductionsController extends Controller
         $molassesVolume = (float) $molassesQuery->sum('mol_net');
 
         // Amounts as on each planter's Check Voucher, added up
-        $sum = array_fill_keys(['sugar', 'molasses', 'liens', 'insurance', 'tax', 'service', 'trucking', 'fuel', 'net', 'loan', 'ca', 'others', 'fuel_ac', 'net_paid'], 0.0);
+        $sum = array_fill_keys(['sugar', 'molasses', 'liens', 'insurance', 'tax', 'service', 'trucking', 'fuel', 'loan', 'ca', 'others', 'fuel_ac'], 0.0);
         // Each week is computed on its own (its own prices), as on that week's vouchers, then added up
         $allWeeks = $this->allWeeks($cropYear);
         $weeksToRun = ($week !== null && !$boughtWeek) ? [$week] : $allWeeks;
@@ -211,21 +211,30 @@ class ProceedsDeductionsController extends Controller
         // deductions and taken off with the trucking allowance, so the grand total still equals the vouchers.
         $sum['handling'] = 0.0;
         $sum['additional'] = 0.0;
+        $transloadingTons = 0.0;
         $sum['storage'] = 0.0;
+        // Prices the quedans B and molasses were computed at: one for a Week Bought, several for mixed weeks
+        $prices = ['quedan_b' => [], 'molasses' => []];
         // Quedans and molasses (Week Bought rule): gross proceeds down to net proceeds before trucking
         foreach ($records as $record) {
             $p = PlanterProceeds::compute($record);
             $hasMolasses = $p['mol_net'] > 0;
             $additional = round((float) $p['trucking_additional_charge'], 2);
+            if ($p['quedan_b_lkg'] > 0) {
+                $prices['quedan_b'][] = round((float) $p['quedan_b_price'], 2);
+            }
+            if ($hasMolasses) {
+                $prices['molasses'][] = round((float) $p['mol_price'], 2);
+            }
 
             $sum['sugar'] += round($p['quedanGrossProceeds'], 2);
             $sum['molasses'] += round($p['molasses_gross'], 2);
             $sum['liens'] += round($p['quedanTotalLiens'] + $p['molasses_liens'], 2);
             $sum['insurance'] += round($p['quedanTotalInsurance'], 2);
-            // Same as the voucher's M row: MT x 200.00 + 30.00 doc stamp
+            // Same as the voucher's M row: MT x 150.00 + 30.00 doc stamp
             $sum['handling'] += $hasMolasses ? round($p['molasses_insurance'], 2) : 0;
             $sum['tax'] += round($p['quedanTotalTax'], 2) + round($p['molasses_tax'], 2);
-            $sum['service'] += round($p['quedanTotalServiceCharge'] - $additional, 2) + round($p['molasses_service'], 2);
+            $sum['service'] += round($p['quedanTotalServiceCharge'], 2) - $additional + round($p['molasses_service'], 2);
         }
 
         // Week No.: trucking allowance, fuel issuance, trans-code service charge and accounts applied of
@@ -244,7 +253,10 @@ class ProceedsDeductionsController extends Controller
         foreach ($truckingWeeks as $w) {
             foreach (PlanterProceeds::summary($cropYear, $w, $w) as $record) {
                 $p = PlanterProceeds::compute($record);
+                // Net tons (Trucking Summary Report) x 7.00, rounded per planter as on the Check Vouchers, so
+                // SERVICE CHARGE + TRANSLOADING S.C equals the vouchers' Service Charge column added up
                 $sum['additional'] += round((float) $p['trucking_additional_charge'], 2);
+                $transloadingTons += (float) $p['trucking_additional_charge'] / 7;
                 $sum['loan'] += round($p['loanPayment'], 2);
                 $sum['ca'] += round($p['caPayment'], 2);
                 $sum['others'] += round($p['othersPayment'], 2);
@@ -258,11 +270,11 @@ class ProceedsDeductionsController extends Controller
         $t['deductions'] = round($t['quedan_liens'] + $t['other_charges'], 2);
         $t['net_before'] = round($t['gross'] - $t['deductions'], 2);
         // Grand total net proceeds = quedan & molasses total - deductions/liens & other charges
-        // + total net trucking allowance (Trucking Allowance Report) - total Fuel A/C (Planter Accnt. Applied)
-        // - total transloading service charge (7.00/ton on trans codes 06/08/25/36/38, of the Week No.)
-        $t['net'] = round($t['gross'] - $t['deductions'] + $t['trucking'] - $t['fuel_ac'] - $t['additional'], 2);
+        // + total net trucking allowance (Trucking Allowance Report)
+        // - grand total of Planter Accnt. Applied (loan + cash advance + others + fuel)
+        // - total transloading service charge (7.00/net ton on trans codes 06/08/25/36/38, of the Week No.)
         $t['accounts'] = round($t['loan'] + $t['ca'] + $t['others'] + $t['fuel_ac'], 2);
-        $t['net_paid'] = round($t['net'] - $t['accounts'], 2);
+        $t['net'] = round($t['gross'] - $t['deductions'] + $t['trucking'] - $t['accounts'] - $t['additional'], 2);
 
         $volumes = [
             'sugar_gross' => round((float) $sugar->gross, 3),
@@ -287,6 +299,8 @@ class ProceedsDeductionsController extends Controller
         $pdf = Pdf::loadView('pdf.proceeds-deductions-consolidated', [
             't' => $t,
             'volumes' => $volumes,
+            'transloadingTons' => round($transloadingTons, 3),
+            'prices' => array_map(fn ($used) => $used ? ['min' => min($used), 'max' => max($used)] : null, $prices),
             'planterCount' => $planterCount,
             'boughtWeek' => $boughtWeek,
             'molWeek' => $molWeek,

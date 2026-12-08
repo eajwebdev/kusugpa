@@ -15,7 +15,7 @@ use Barryvdh\DomPDF\Facade\Pdf;
 /**
  * CA Receipt, used from Cash Advances > All Cash Advances: prints the "Cash Advance Receipt
  * and Sugar Assignment" with its Cash / Check Voucher, and records the CV No., Check No. and
- * the weeks the advance is deducted (used by Hauling Liquidity's "Cash Adv." deduction).
+ * the weeks the advance is deducted (used by the Check Voucher's Cash Advance Payment).
  */
 class CaReceiptController extends Controller
 {
@@ -80,13 +80,14 @@ class CaReceiptController extends Controller
     }
 
     /**
-     * Save interest, CV No., Check No. and deduction weeks of a cash advance
+     * Save the amount, interest, CV No., Check No. and deduction weeks of a cash advance
      */
     public function update(Request $request, CashAdvance $cashAdvance)
     {
         abort_unless($this->canManage(), 403, 'Unauthorized');
 
         $data = $request->validate([
+            'amount' => 'nullable|numeric|min:0.01',
             'interest_rate' => 'required|numeric|min:0|max:100',
             'cv_no' => 'nullable|string|max:50',
             'check_no' => 'nullable|string|max:50',
@@ -102,14 +103,29 @@ class CaReceiptController extends Controller
 
         $deductions = collect($data['deductions'] ?? []);
 
-        // Validate the edited schedule against the new rate, not the rate that was
+        // Validate the edited schedule against the new amount and rate, not the ones
         // stored when the receipt dialog opened. Nothing is persisted until the
         // transaction below succeeds.
-        $cashAdvance->interest_rate = round((float) $data['interest_rate'], 2);
-        $cashAdvance->interest_amount = CashAdvance::flatInterest($cashAdvance->amount, $cashAdvance->interest_rate);
+        $before = $cashAdvance->repayable();
+        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount);
+        $rate = round((float) $data['interest_rate'], 2);
+        // Interest typed in pesos is kept while the amount and rate stay the same
+        if ($amountChange || $rate !== round((float) $cashAdvance->interest_rate, 2)) {
+            $cashAdvance->interest_rate = $rate;
+            $cashAdvance->interest_amount = CashAdvance::flatInterest($cashAdvance->amount, $rate);
+        }
+        // Weeks that equal the advance + interest + recorded late charges: any other adjustment (a wrong
+        // amount typed into the schedule) is gone
+        $late = $cashAdvance->lateCharges();
+        $expected = round((float) $cashAdvance->amount + (float) $cashAdvance->interest_amount + $late, 2);
+        if (round((float) $deductions->sum('amount'), 2) === $expected && round((float) $cashAdvance->adjustment_amount, 2) !== $late) {
+            $cashAdvance->adjustment_amount = $late;
+            $amountChange ??= 'Deduction weeks corrected to the advance + interest' . ($late > 0 ? ' + late charges' : '');
+        }
         CashAdvanceSchedule::validate($cashAdvance, $deductions);
 
-        DB::transaction(function () use ($cashAdvance, $data, $deductions) {
+        DB::transaction(function () use ($cashAdvance, $data, $deductions, $amountChange, $before) {
+            // Amount, interest and adjustment set above are saved with these
             $cashAdvance->update([
                 'interest_rate' => $cashAdvance->interest_rate,
                 'interest_amount' => $cashAdvance->interest_amount,
@@ -120,6 +136,16 @@ class CaReceiptController extends Controller
                     ->all(),
             ]);
             CashAdvanceSchedule::apply($cashAdvance, $deductions);
+            if ($amountChange) {
+                $cashAdvance->adjustments()->create([
+                    'type' => 'adjustment',
+                    'charge_amount' => round($cashAdvance->repayable() - $before, 2),
+                    'repayable_before' => $before,
+                    'repayable_after' => $cashAdvance->repayable(),
+                    'reason' => $amountChange,
+                    'created_by' => auth()->id(),
+                ]);
+            }
         });
 
         AuditLog::log('update', 'cash_advances', 'Updated receipt details of cash advance #' . $cashAdvance->ca_number, [
@@ -129,7 +155,7 @@ class CaReceiptController extends Controller
             'check_no' => $cashAdvance->check_no,
             'deduction_weeks' => $deductions->map(fn ($d) => 'Wk ' . $d['week_no'] . ' = ' . $d['amount'])->implode(', '),
             'signatories' => $cashAdvance->receipt_signatories,
-        ]);
+        ] + ($amountChange ? ['amount' => $amountChange] : []));
 
         $fresh = $cashAdvance->fresh('deductions');
 
@@ -137,6 +163,9 @@ class CaReceiptController extends Controller
             'message' => 'Receipt details saved',
             'cash_advance' => [
                 'id' => $fresh->id,
+                'amount' => $fresh->amount,
+                'status' => $fresh->status,
+                'adjustment_amount' => $fresh->adjustment_amount,
                 'interest_rate' => $fresh->interest_rate,
                 'interest_amount' => $fresh->interest_amount,
                 'total_amount' => $fresh->total_amount,

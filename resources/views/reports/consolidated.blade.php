@@ -34,23 +34,24 @@
             </div>
             <div class="kp-kpi">
                 <p class="kp-kpi-label"><i class="fas fa-truck-moving" aria-hidden="true"></i> Trucking Allowance</p>
-                <p class="kp-kpi-value kp-num" style="color: var(--kp-emerald)">₱{{ number_format($totals['total_ta_amount'], 0) }}</p>
+                <p class="kp-kpi-value kp-num" style="color: var(--kp-emerald)" x-text="'₱' + formatNum(totals.total_ta_amount, 0)">₱{{ number_format($totals['total_ta_amount'], 0) }}</p>
                 <p class="kp-kpi-sub">Gross TA subsidy</p>
             </div>
             <div class="kp-kpi">
                 <p class="kp-kpi-label"><i class="fas fa-weight-hanging" aria-hidden="true"></i> EMI Amount</p>
-                <p class="kp-kpi-value kp-num" style="color: var(--kp-forest)">₱{{ number_format($totals['total_emi_amount'], 0) }}</p>
+                <p class="kp-kpi-value kp-num" style="color: var(--kp-forest)" x-text="'₱' + formatNum(totals.total_emi_amount, 0)">₱{{ number_format($totals['total_emi_amount'], 0) }}</p>
                 <p class="kp-kpi-sub">EMI gross proceeds</p>
             </div>
             <div class="kp-kpi">
                 <p class="kp-kpi-label"><i class="fas fa-gas-pump" aria-hidden="true"></i> Fuel Deductions</p>
-                <p class="kp-kpi-value kp-num" style="color: var(--kp-cane)">₱{{ number_format($totals['total_fuel'], 0) }}</p>
+                <p class="kp-kpi-value kp-num" style="color: var(--kp-cane)" x-text="'₱' + formatNum(totals.total_fuel, 0)">₱{{ number_format($totals['total_fuel'], 0) }}</p>
                 <p class="kp-kpi-sub">Issuance charges</p>
             </div>
+            {{-- Grand total of the Total column: all records by default, the filtered records when a filter is set --}}
             <div class="kp-kpi">
-                <p class="kp-kpi-label"><i class="fas fa-coins" aria-hidden="true"></i> Total Summary</p>
-                <p class="kp-kpi-value kp-num" style="color: var(--kp-forest)">₱{{ number_format($totals['total_summary'] ?? 0, 0) }}</p>
-                <p class="kp-kpi-sub">Net consolidated sum</p>
+                <p class="kp-kpi-label"><i class="fas fa-coins" aria-hidden="true"></i> Grand Total</p>
+                <p class="kp-kpi-value kp-num" style="color: var(--kp-forest)" x-text="'₱' + formatNum(totals.grand_total, 2)">₱{{ number_format($totals['grand_total'], 2) }}</p>
+                <p class="kp-kpi-sub" x-text="isFiltered ? 'Filtered records · same as the PDF' : 'All records · same as the PDF'">All records · same as the PDF</p>
             </div>
         </section>
 
@@ -331,6 +332,7 @@
                 return {
                     allData: @json($uploads->items()),
                     totalRecords: {{ $uploads->total() }},
+                    totals: @json($totals),
                     currentPage: {{ $uploads->currentPage() }},
                     totalPages: {{ $uploads->lastPage() }},
                     search: '',
@@ -436,6 +438,10 @@
                         return weekData ? weekData.count : 0;
                     },
 
+                    get isFiltered() {
+                        return !!(this.filters.cropYear || this.filters.weekFrom || this.filters.weekTo || this.search.trim());
+                    },
+
                     get isAllSelected() {
                         return this.allData.length > 0 && this.selectedIds.length === this.allData.length;
                     },
@@ -483,6 +489,7 @@
                             this.currentPage = data.current_page;
                             this.totalPages = data.last_page;
                             this.totalRecords = data.total;
+                            if (data.totals) this.totals = data.totals;
                         } catch (error) {
                             console.error('Error:', error);
                         } finally {

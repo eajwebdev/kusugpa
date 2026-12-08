@@ -29,20 +29,22 @@ class ConsolidatedReportController extends Controller
     $query->orderBy($sortField, $sortDirection === 'asc' ? 'asc' : 'desc');
     
     $uploads = $query->paginate($perPage);
-    
-    $totals = [
-        'total_records' => ConsolidatedUpload::count(),
-        'total_ta_amount' => ConsolidatedUpload::sum('ta_amount'),
-        'total_emi_amount' => ConsolidatedUpload::sum('emi_amount'),
-        'total_pat_amount' => ConsolidatedUpload::sum('pat_amount'),
-        'total_fuel' => ConsolidatedUpload::sum('fuel_issuance_amt'),
-        'total_rental' => ConsolidatedUpload::sum('rental_amt'),
-        'total_underload' => ConsolidatedUpload::sum('underload_amt'),
-        'total_mudpress' => ConsolidatedUpload::sum('mudpress_amt'),
-        'total_adj' => ConsolidatedUpload::sum('adj_amt'),
-        'total_summary' => ConsolidatedUpload::sum('total_summary'),
-    ];
-    
+
+    // Totals of the filtered rows (every row when no filter is set), in one query
+    $totalsQuery = ConsolidatedUpload::query();
+    $this->applyFilters($totalsQuery, $request);
+    $sums = $totalsQuery->selectRaw('COUNT(*) AS total_records,
+        COALESCE(SUM(ta_amount), 0) AS total_ta_amount, COALESCE(SUM(emi_amount), 0) AS total_emi_amount,
+        COALESCE(SUM(pat_amount), 0) AS total_pat_amount, COALESCE(SUM(fuel_issuance_amt), 0) AS total_fuel,
+        COALESCE(SUM(rental_amt), 0) AS total_rental, COALESCE(SUM(underload_amt), 0) AS total_underload,
+        COALESCE(SUM(mudpress_amt), 0) AS total_mudpress, COALESCE(SUM(adj_amt), 0) AS total_adj,
+        COALESCE(SUM(total_summary), 0) AS total_summary,
+        COALESCE(SUM(ROUND(total_summary, 2)), 0) AS grand_total')->first();
+    $totals = collect($sums->getAttributes())->map(fn ($v) => (float) $v)->all();
+    $totals['total_records'] = (int) $totals['total_records'];
+    // Same as the GRAND TOTAL of the PDF: each row's Total to the centavo, then added up
+    $totals['grand_total'] = round($totals['grand_total'], 2);
+
     // Return JSON for AJAX requests
     if ($request->ajax() || $request->expectsJson()) {
         return response()->json([
@@ -51,6 +53,7 @@ class ConsolidatedReportController extends Controller
             'last_page' => $uploads->lastPage(),
             'total' => $uploads->total(),
             'per_page' => $uploads->perPage(),
+            'totals' => $totals,
         ]);
     }
     

@@ -5,7 +5,7 @@ namespace App\Support;
 use App\Models\User;
 
 /**
- * Who approves a cash advance or loan, by amount (cash advance amount / loan principal):
+ * Who approves a loan, by principal (cash advances need no approval, whatever the amount):
  *  - below ₱50,000: approved as soon as it is created; staff who handle the module may also
  *    approve, reject or activate it
  *  - ₱50,000 or more: waits as pending for a Manager or Administrator
@@ -25,7 +25,7 @@ class ApprovalPolicy
     }
 
     /**
-     * @param  bool  $isModuleStaff  the user can approve or process in the module (cash advances / loans)
+     * @param  bool  $isModuleStaff  the user can approve or process in the module (loans)
      */
     public static function canDecide(User $user, $amount, bool $isModuleStaff): bool
     {

@@ -9,11 +9,31 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Weekly schedule (deduction weeks) of a cash advance, shared by the CA Receipt Details
- * dialog and the schedule editor on the cash advance page. Hauling Liquidity reads these
- * weeks for its "Cash Adv." deduction; weekly repayments are recorded against them.
+ * dialog and the schedule editor on the cash advance page. The Check Voucher reads these
+ * weeks for its Cash Advance Payment; weekly repayments are recorded against them.
  */
 class CashAdvanceSchedule
 {
+    /**
+     * Correct the advance amount on the model (not saved here). Returns what changed, for the history, or null.
+     * Whoever may edit the cash advance may correct it to any amount, also ₱50,000 and up; the change is kept
+     * in its history and the audit trail.
+     */
+    public static function changeAmount(CashAdvance $ca, $amount): ?string
+    {
+        $old = round((float) $ca->amount, 2);
+        $new = round((float) $amount, 2);
+        if ($old === $new) {
+            return null;
+        }
+        if (in_array($ca->status, ['rejected', 'cancelled'], true)) {
+            throw ValidationException::withMessages(['amount' => 'The amount of a ' . $ca->status . ' cash advance cannot be changed.']);
+        }
+        $ca->amount = $new;
+
+        return 'Advance amount changed: ₱' . number_format($old, 2) . ' → ₱' . number_format($new, 2);
+    }
+
     /**
      * @param  Collection  $rows  [['week_no' => '4', 'amount' => 5000, 'due_date' => '2026-10-25' (optional)], ...]
      */

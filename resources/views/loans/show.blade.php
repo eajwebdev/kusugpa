@@ -77,9 +77,9 @@
                             </button>
                         </form>
                     @endif
-                    @if ($canProcess && in_array($loan->status, ['pending', 'rejected']))
+                    @if ($userPermissions['canDelete'])
                         <form action="{{ route('loans.destroy', $loan) }}" method="POST"
-                            onsubmit="return confirm('Permanently delete this loan application?')">
+                            onsubmit="return confirm('Permanently delete loan #{{ $loan->loan_number }} with its schedule, recorded payments and attachments? This cannot be undone.')">
                             @csrf @method('DELETE')
                             <button type="submit" class="kp-btn kp-btn-secondary text-xs text-rose-600 hover:text-rose-700">
                                 <i class="fas fa-trash mr-1.5" aria-hidden="true"></i> Delete

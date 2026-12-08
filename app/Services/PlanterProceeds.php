@@ -23,11 +23,14 @@ use Illuminate\Support\Collection;
 class PlanterProceeds
 {
     /**
-     * Molasses insurance / handling on the voucher: 200.00 per MT plus a 30.00 doc stamp per voucher with
+     * Molasses insurance / handling on the voucher: 150.00 per MT plus a 30.00 doc stamp per voucher with
      * molasses. The Consolidated Proceeds & Deductions shows the same amount as HANDLING FEE.
      */
-    public const MOLASSES_HANDLING_PER_MT = 200.0;
+    public const MOLASSES_HANDLING_PER_MT = 150.0;
     public const MOLASSES_DOC_STAMP = 30.0;
+
+    /** Quedan B service charge per LKg (gross sugar LKg), before the 7.00/ton TLS trans-code charge */
+    public const QUEDAN_B_SERVICE_PER_LKG = 10.0;
 
     /**
      * One record per planter with the uploaded quantities, prices and the cash advance / loan payments.
@@ -386,7 +389,7 @@ class PlanterProceeds
         $weekEndDates = WeekNo::where('crop_year', $cropYear)->whereIn('week_no', $weekValues)->pluck('week_end_date', 'week_no');
 
         // Cash Advance Payment: the planter's cash advance weeks that fall in the voucher's weeks
-        // (the same weekly schedule Hauling Liquidity deducts), from approved / active / completed advances
+        // from approved / active / completed advances
         $caRows = CashAdvanceDeduction::where('crop_year', $cropYear)
             ->whereIn('week_no', $weekValues)
             ->whereHas('cashAdvance', fn ($q) => $q->whereIn('status', ['approved', 'active', 'completed']))
@@ -557,7 +560,7 @@ class PlanterProceeds
         $quedan_b_liens = $record['quedan_b_liens'] ?? 0;
         $trucking_additional_charge = $record['trucking_additional_charge'] ?? 0;
 
-        $quedan_b_service = $sugar_lkg * 8.0 + $trucking_additional_charge;
+        $quedan_b_service = $sugar_lkg * self::QUEDAN_B_SERVICE_PER_LKG + $trucking_additional_charge;
         $quedan_b_insurance = $sugar_lkg * 3.0;
         $quedan_b_tax = ($record['quedan_b_tax_base'] ?? $sugar_lkg * $quedan_b_price) * 0.01;
         $quedan_b_total_deductions = $quedan_b_liens + $quedan_b_service + $quedan_b_insurance + $quedan_b_tax;
@@ -587,7 +590,7 @@ class PlanterProceeds
         $molasses_gross = $record['molasses_amount'] ?? $mol_net * $mol_price;
         $molasses_liens = $record['molasses_liens'] ?? 0;
         $molasses_service = $mol_net * 20.0;
-        // Insurance / handling: 200.00 per MT + 30.00, only when the planter has molasses
+        // Insurance / handling: 150.00 per MT + 30.00, only when the planter has molasses
         $molasses_insurance = $mol_net > 0 ? $mol_net * self::MOLASSES_HANDLING_PER_MT + self::MOLASSES_DOC_STAMP : 0.0;
         $molasses_tax = $molasses_gross * 0.01;
         $molasses_total_deductions = $molasses_liens + $molasses_service + $molasses_insurance + $molasses_tax;

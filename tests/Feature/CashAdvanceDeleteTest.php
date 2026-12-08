@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
- * Only administrators delete cash advances, in any status; the weekly schedule, recorded payments
- * and monthly installments go with it, and Hauling Liquidity slips that deducted it are flagged
+ * Anyone who handles cash advances (staff, managers, administrators) deletes them, in any status, and it is logged; the weekly schedule, recorded payments
+ * and monthly installments go with it. Hauling Liquidity slips are separate and stay as they are
  */
 class CashAdvanceDeleteTest extends TestCase
 {
@@ -107,11 +107,11 @@ class CashAdvanceDeleteTest extends TestCase
         return $id;
     }
 
-    public function test_non_admins_cannot_delete(): void
+    public function test_users_without_cash_advance_access_cannot_delete(): void
     {
         $id = $this->activeAdvance();
 
-        foreach (['manager', 'loan_officer', 'User'] as $role) {
+        foreach (['loan_officer', 'User', 'Viewer'] as $role) {
             $this->actingAs($this->user($role));
             $this->deleteJson(route('cash-advances.destroy', $id))->assertForbidden();
         }
@@ -127,8 +127,7 @@ class CashAdvanceDeleteTest extends TestCase
         $this->actingAs($this->user('Administrator'));
 
         $this->deleteJson(route('cash-advances.destroy', $id))
-            ->assertOk()
-            ->assertJsonPath('warning', null);
+            ->assertOk();
 
         $this->assertNull(CashAdvance::find($id));
         $this->assertSame(0, DB::table('cash_advance_deductions')->count());
@@ -137,7 +136,36 @@ class CashAdvanceDeleteTest extends TestCase
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'delete')->count());
     }
 
-    public function test_hauling_slips_that_deducted_the_advance_are_flagged(): void
+    public function test_manager_and_staff_with_access_delete_and_it_is_logged(): void
+    {
+        // A manager with only the approve access to cash advances
+        $manager = $this->user('manager');
+        $manager->permissions()->attach(DB::table('permissions')->insertGetId(['name' => 'Approve', 'slug' => 'approve-cash-advances']));
+        $this->actingAs($manager->load('permissions'));
+        $this->deleteJson(route('cash-advances.destroy', $this->activeAdvance()))->assertOk();
+
+        $staff = $this->user('User');
+        $staff->permissions()->attach(DB::table('permissions')->insertGetId(['name' => 'Create', 'slug' => 'create-cash-advances']));
+        $this->actingAs($staff->load('permissions'));
+        $this->deleteJson(route('cash-advances.destroy', $this->activeAdvance()))->assertOk();
+
+        $this->assertSame(0, CashAdvance::count());
+        $logs = DB::table('audit_logs')->where('action', 'delete')->get();
+        $this->assertSame(['manager', 'User'], $logs->pluck('user_role')->all());
+        $this->assertSame('DELA CRUZ, JUAN', json_decode($logs[1]->details, true)['planter']);
+    }
+
+    public function test_opening_or_printing_a_page_is_not_logged(): void
+    {
+        $this->actingAs($this->user('Administrator'));
+        foreach (\App\Models\AuditLog::NOT_LOGGED as $action) {
+            $this->assertNull(\App\Models\AuditLog::log($action, 'reports', 'Opened a report'));
+        }
+        $this->assertNotNull(\App\Models\AuditLog::log('update', 'reports', 'Changed something'));
+        $this->assertSame(['update'], DB::table('audit_logs')->pluck('action')->all());
+    }
+
+    public function test_hauling_slips_are_not_touched_or_mentioned(): void
     {
         $id = $this->activeAdvance();
         $haulerId = DB::table('haulers')->value('id');
@@ -150,9 +178,10 @@ class CashAdvanceDeleteTest extends TestCase
         $this->actingAs($this->user('super_admin'));
         $this->deleteJson(route('cash-advances.destroy', $id))
             ->assertOk()
-            ->assertJsonPath('hauling_slips', ['Wk 3 · ISIO-CAUAYAN HAULER TLS LIQ. · RJG480']);
+            ->assertJsonMissing(['hauling_slips'])
+            ->assertJsonPath('warning', null);
 
-        // The slip itself is left for the user to review
+        // The slip keeps its own Cash Adv.
         $this->assertSame(1, DB::table('hauling_liquidation_items')->where('amount', 500)->count());
     }
 }

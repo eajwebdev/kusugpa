@@ -188,9 +188,10 @@ class TlsHaulingUploadTest extends TestCase
         $this->assertEqualsWithDelta(13.968, (float) $rjg->tonnage, 0.0001);
         $this->assertEqualsWithDelta(340, (float) $rjg->rate_per_ton, 0.001);
         $this->assertEqualsWithDelta(4749.12, (float) $rjg->gross_amount, 0.001);
-        // GEMOYA's week-3 fuel 500 + cash advance 300
-        $this->assertEqualsWithDelta(800, (float) $rjg->total_less, 0.001);
-        $this->assertEqualsWithDelta(3949.12, (float) $rjg->net_amount, 0.001);
+        // GEMOYA's week-3 fuel 500 and cash advance 300 are planter accounts: they stay off the hauling slip
+        $this->assertEqualsWithDelta(0, (float) $rjg->total_less, 0.001);
+        $this->assertEqualsWithDelta(4749.12, (float) $rjg->net_amount, 0.001);
+        $this->assertEqualsWithDelta(0, (float) DB::table('hauling_liquidation_items')->where('hauling_liquidation_id', $rjg->id)->sum('amount'), 0.001);
     }
 
     public function test_regenerate_rebuilds_untouched_entries_and_keeps_edited_ones(): void

@@ -514,7 +514,7 @@ public function voucherPDF(Request $request)
 
 /**
  * Voucher Register: one row per Check Voucher of the selection (group, Week Bought or weeks) with every
- * amount of the voucher (sugar, liens, service charge split into 8.00/LKG and the 7.00/ton trans-code charge,
+ * amount of the voucher (sugar, liens, service charge split into the per-LKG rate and the 7.00/ton trans-code charge,
  * insurance, tax, molasses, trucking, fuel, accounts applied, net paid) and the totals, to check them row by row
  */
 public function voucherRegister(Request $request)

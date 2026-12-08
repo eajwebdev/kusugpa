@@ -11,6 +11,7 @@
         .header { border-bottom: 2px solid #006c38; padding-bottom: 10px; margin-bottom: 12px; }
         .eyebrow { color: #007a42; font-size: 7px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; }
         h1 { margin: 3px 0 4px; font-size: 18px; line-height: 1.2; }
+        .headline-total { color: #005b2a; font-size: 18px; }
         .meta { color: #52675a; font-size: 7px; }
         .count { float: right; color: #006c38; font-weight: bold; }
         table { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -40,7 +41,10 @@
     @endphp
     <div class="header">
         <div class="eyebrow">KUSUG-PA / Production Accounting</div>
-        <h1>Trucking Allowance Report</h1>
+        {{-- Grand total over every matching row (all parts), beside the title so it is seen first --}}
+        <h1>Trucking Allowance Report
+            <span class="headline-total">&nbsp;&nbsp;|&nbsp;&nbsp;Grand Total: &#8369;{{ number_format((float) ($grandTotal ?? $uploads->sum('total_summary')), 2) }}</span>
+        </h1>
         <div class="meta">
             Generated {{ $generatedDate }} &nbsp; | &nbsp; Amounts in PHP; weights in metric tons
             <span class="count">

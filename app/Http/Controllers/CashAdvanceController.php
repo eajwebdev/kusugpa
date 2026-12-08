@@ -9,7 +9,6 @@ use App\Models\CashAdvance;
 use App\Models\CashAdvanceAmortization;
 use App\Models\CashAdvanceDeduction;
 use App\Models\CashAdvancePayment;
-use App\Models\HaulingLiquidation;
 use App\Models\LoanSetting;
 use App\Models\Summary;
 use App\Models\CropYear;
@@ -18,7 +17,6 @@ use App\Models\User;
 use App\Models\AuditLog;
 use App\Models\PlanterProfile;
 use App\Services\CashAdvanceSchedule;
-use App\Support\ApprovalPolicy;
 use App\Support\TableFeed;
 use Carbon\Carbon;
 
@@ -66,6 +64,12 @@ class CashAdvanceController extends Controller
         return $this->user()->hasPermission('manage-cash-advance-settings');
     }
 
+    /** Anyone who handles cash advances (staff, managers, administrators) may delete one; it is logged */
+    private function canDeleteCA(): bool
+    {
+        return $this->canProcessCA() || $this->canApproveCA();
+    }
+
     public function __construct()
     {
         $this->middleware(function ($request, $next) {
@@ -84,7 +88,8 @@ class CashAdvanceController extends Controller
 
     public function index(Request $request)
     {
-        $query = CashAdvance::with(['approvedByUser', 'deductions'])
+        // Late charges: so CA Receipt Details can tell them from a wrong amount in the weeks
+        $query = CashAdvance::with(['approvedByUser', 'deductions', 'adjustments' => fn ($q) => $q->where('type', 'late_charge')])
             ->withCount('payments')
             ->withSum('payments as payments_total', 'amount');
 
@@ -137,7 +142,7 @@ class CashAdvanceController extends Controller
             'canApprove' => $this->canApproveCA(),
             'canManageSettings' => $this->canManageSettings(),
             'canEditReceipt' => CaReceiptController::canManageReceipt($this->user()),
-            'canDelete' => $this->user()->isAdmin(),
+            'canDelete' => $this->canDeleteCA(),
         ];
         $signatoryDefaults = CaReceiptController::signatoryDefaults();
 
@@ -242,9 +247,7 @@ class CashAdvanceController extends Controller
         $ca->created_by = auth()->id();
         $ca->calculateAmortization(); // interest, total and balance = amount + interest
 
-        $autoApprove = !ApprovalPolicy::needsManager($ca->amount);
-
-        DB::transaction(function () use ($ca, $schedule, $autoApprove) {
+        DB::transaction(function () use ($ca, $schedule) {
             $ca->save();
             foreach ($schedule as $row) {
                 $amount = round((float) ($row['amount'] ?? 0), 2);
@@ -258,10 +261,8 @@ class CashAdvanceController extends Controller
                     'amount' => $amount,
                 ]);
             }
-            // Below the manager threshold no approval step is needed
-            if ($autoApprove) {
-                $this->markApproved($ca, now()->toDateString());
-            }
+            // No approval step, whatever the amount
+            $this->markApproved($ca, now()->toDateString());
         });
 
         AuditLog::log('create', 'cash_advances', 'Created cash advance #' . $ca->ca_number, [
@@ -273,17 +274,14 @@ class CashAdvanceController extends Controller
             'term' => $ca->term_weeks ? $ca->term_weeks . ' weeks' : $ca->term_months . ' months',
             'monthly' => $ca->monthly_amortization,
             'weekly_schedule' => $schedule->map(fn ($r) => 'Wk ' . $r['week_no'] . ' = ' . ($r['amount'] ?? 0))->implode(', '),
-            'approval' => $autoApprove ? 'auto-approved (below ' . ApprovalPolicy::thresholdLabel() . ')' : 'awaiting manager approval',
+            'approval' => 'auto-approved',
         ]);
 
-        $message = 'Cash advance #' . $ca->ca_number . ($autoApprove
-            ? ' created and approved.'
-            : ' created. It is ' . ApprovalPolicy::thresholdLabel() . ' or more, so it waits for Manager approval.');
+        $message = 'Cash advance #' . $ca->ca_number . ' created and approved.';
 
         if ($request->ajax() || $request->expectsJson()) {
             return response()->json([
                 'message' => $message,
-                'auto_approved' => $autoApprove,
                 'cash_advance' => $ca
             ], 201);
         }
@@ -434,20 +432,18 @@ class CashAdvanceController extends Controller
     }
 
     /**
-     * Approve, reject or activate: Manager / Administrator for ₱50,000 and up,
-     * cash advance staff below that
+     * Approve, reject or activate a cash advance left pending from when ₱50,000 and up waited for a Manager:
+     * cash advance staff, any amount
      */
-    private function canDecide(CashAdvance $ca): bool
+    private function canDecide(): bool
     {
-        return ApprovalPolicy::canDecide($this->user(), $ca->amount, $this->canApproveCA() || $this->canProcessCA());
+        return $this->canApproveCA() || $this->canProcessCA();
     }
 
     private function denyDecision(CashAdvance $ca, string $action)
     {
         AuditLog::log('error', 'cash_advances', 'Unauthorized ' . $action . ' attempt for #' . $ca->ca_number);
-        abort(403, ApprovalPolicy::needsManager($ca->amount)
-            ? 'Cash advances of ' . ApprovalPolicy::thresholdLabel() . ' or more can only be ' . $action . 'd by a Manager or Administrator.'
-            : 'Unauthorized');
+        abort(403, 'Unauthorized');
     }
 
     public function show(CashAdvance $cashAdvance)
@@ -456,19 +452,17 @@ class CashAdvanceController extends Controller
             $q->orderBy('payment_number');
         }, 'approvedByUser', 'createdByUser']);
 
-        $canDecide = $this->canDecide($cashAdvance);
+        $canDecide = $this->canDecide();
         $userPermissions = [
             'canApprove' => $canDecide && $cashAdvance->status === 'pending',
             'canActivate' => $canDecide && $cashAdvance->status === 'approved',
             'canReject' => $canDecide && $cashAdvance->status === 'pending',
-            // ₱50,000 and up waits for a Manager / Administrator
-            'awaitingManager' => !$canDecide && $cashAdvance->status === 'pending' && ApprovalPolicy::needsManager($cashAdvance->amount),
             'canRecordPayment' => $this->canProcessCA() && $cashAdvance->status === 'active',
             // Weekly repayments can start once approved; the first payment activates the advance
             'canPayWeekly' => $this->canProcessCA() && in_array($cashAdvance->status, ['approved', 'active']),
             'canUndoPayment' => $this->canProcessCA() && in_array($cashAdvance->status, ['active', 'completed']),
             'canEditSchedule' => $this->canProcessCA() && in_array($cashAdvance->status, ['pending', 'approved', 'active']),
-            'canDelete' => $this->user()->isAdmin(),
+            'canDelete' => $this->canDeleteCA(),
         ];
 
         // Weekly cash advances: repayment follows the weekly schedule
@@ -498,7 +492,7 @@ class CashAdvanceController extends Controller
 
     public function approve(Request $request, CashAdvance $cashAdvance)
     {
-        if (!$this->canDecide($cashAdvance)) {
+        if (!$this->canDecide()) {
             $this->denyDecision($cashAdvance, 'approve');
         }
 
@@ -524,7 +518,7 @@ class CashAdvanceController extends Controller
 
     public function activate(CashAdvance $cashAdvance)
     {
-        if (!$this->canDecide($cashAdvance)) {
+        if (!$this->canDecide()) {
             $this->denyDecision($cashAdvance, 'activate');
         }
 
@@ -546,7 +540,7 @@ class CashAdvanceController extends Controller
 
     public function reject(Request $request, CashAdvance $cashAdvance)
     {
-        if (!$this->canDecide($cashAdvance)) {
+        if (!$this->canDecide()) {
             $this->denyDecision($cashAdvance, 'reject');
         }
 
@@ -634,6 +628,8 @@ class CashAdvanceController extends Controller
             'remarks' => 'nullable|string|max:255',
             // voucher: taken off the Check Voucher; cash: paid over the counter (gets a receipt)
             'payment_method' => 'nullable|in:voucher,cash',
+            // Cash paid after the due date carries the late charge unless waived
+            'waive_late' => 'nullable|boolean',
         ]);
         $method = $data['payment_method'] ?? 'voucher';
 
@@ -648,14 +644,27 @@ class CashAdvanceController extends Controller
             ]);
         }
 
-        $payment = DB::transaction(function () use ($cashAdvance, $data, $amount, $method) {
+        // Cash over the counter after the week's due date: 1% of what is paid for each week late, as with the
+        // Late Charge button. Voucher payments are taken off the week's own proceeds, so they are not late here.
+        $weeksLate = $method === 'cash'
+            ? $cashAdvance->weeksLate($week['week_no'], $week['due_date'], Carbon::parse($data['paid_date'])->toDateString()) : 0;
+        $waived = $weeksLate > 0 && !empty($data['waive_late']);
+        $lateCharge = $waived ? 0.0 : round($amount * $weeksLate / 100, 2);
+
+        $payment = DB::transaction(function () use ($cashAdvance, $data, $amount, $method, $weeksLate, $lateCharge) {
+            $repayable = $cashAdvance->repayable();
+            if ($lateCharge > 0) {
+                // The charge is added to the week and paid with it, so what is left of the week stays the same
+                $cashAdvance->deductions()->where('week_no', (string) $data['week_no'])->increment('amount', $lateCharge);
+                $cashAdvance->adjustment_amount = round((float) $cashAdvance->adjustment_amount + $lateCharge, 2);
+            }
             // The first payment on an approved advance activates it
             if ($cashAdvance->status === 'approved') {
                 $cashAdvance->status = 'active';
             }
             $payment = $cashAdvance->payments()->create([
                 'week_no' => (string) $data['week_no'],
-                'amount' => $amount,
+                'amount' => round($amount + $lateCharge, 2),
                 'payment_method' => $method,
                 'paid_date' => $data['paid_date'],
                 'reference' => $data['reference'] ?? null,
@@ -666,6 +675,21 @@ class CashAdvanceController extends Controller
             if ($method === 'cash') {
                 $payment->update(['receipt_no' => 'CA-OR-' . str_pad((string) $payment->id, 6, '0', STR_PAD_LEFT)]);
             }
+            if ($lateCharge > 0) {
+                $cashAdvance->adjustments()->create([
+                    'type' => 'late_charge',
+                    'from_week' => (string) $data['week_no'],
+                    'to_week' => (string) $data['week_no'],
+                    'unpaid_amount' => $amount,
+                    'weeks_late' => $weeksLate,
+                    'charge_amount' => $lateCharge,
+                    'repayable_before' => $repayable,
+                    'repayable_after' => $cashAdvance->repayable(),
+                    // Found by the receipt number when the payment is undone
+                    'reason' => self::lateReceiptReason($payment),
+                    'created_by' => auth()->id(),
+                ]);
+            }
             $cashAdvance->syncWeeklyBalance();
 
             return $payment;
@@ -675,20 +699,35 @@ class CashAdvanceController extends Controller
             'payment_method' => $method,
             'receipt_no' => $payment->receipt_no,
             'week_no' => $data['week_no'],
-            'amount_paid' => $amount,
+            'amount_paid' => round($amount + $lateCharge, 2),
+            'late_charge' => $weeksLate > 0 ? $lateCharge . ' (1% x ' . $weeksLate . ' week(s) late' . ($waived ? ', waived' : '') . ')' : null,
             'paid_date' => $data['paid_date'],
             'reference' => $data['reference'] ?? null,
             'remaining_balance' => $cashAdvance->balance,
         ]);
 
         return response()->json([
-            'message' => ($method === 'cash' ? 'Over-the-counter cash payment' : 'Payment') . ' of ₱' . number_format($amount, 2) . ' recorded for Week ' . $data['week_no'] . '.'
+            'message' => ($method === 'cash' ? 'Over-the-counter cash payment' : 'Payment') . ' of ₱' . number_format($amount + $lateCharge, 2) . ' recorded for Week ' . $data['week_no']
+                . ($lateCharge > 0 ? ' (with ₱' . number_format($lateCharge, 2) . ' late charge: 1% x ' . $weeksLate . ' week' . ($weeksLate > 1 ? 's' : '') . ' late)' : '') . '.'
                 . ($method === 'cash' ? ' Receipt ' . $payment->receipt_no . ' is ready to print; it is no longer deducted on that week\'s voucher.' : '')
                 . ($cashAdvance->status === 'completed' ? ' The cash advance is now fully paid.' : ''),
             'balance' => $cashAdvance->balance,
             'status' => $cashAdvance->status,
             'receipt_url' => $method === 'cash' ? route('cash-advances.payments.receipt', [$cashAdvance, $payment]) : null,
         ]);
+    }
+
+    private static function lateReceiptReason(CashAdvancePayment $payment): string
+    {
+        return 'Paid over the counter · Receipt ' . $payment->receipt_no;
+    }
+
+    /** The late charge paid with an over-the-counter payment, if any */
+    private static function lateChargeOf(CashAdvance $ca, CashAdvancePayment $payment)
+    {
+        return $payment->receipt_no
+            ? $ca->adjustments()->where('type', 'late_charge')->where('reason', self::lateReceiptReason($payment))->first()
+            : null;
     }
 
     /**
@@ -698,6 +737,8 @@ class CashAdvanceController extends Controller
     {
         abort_unless((int) $payment->cash_advance_id === (int) $cashAdvance->id && $payment->payment_method === 'cash', 404);
 
+        $late = self::lateChargeOf($cashAdvance, $payment);
+
         return \App\Support\PaymentReceipt::stream([
             'title' => 'CASH ADVANCE PAYMENT',
             'receipt_no' => $payment->receipt_no,
@@ -705,7 +746,9 @@ class CashAdvanceController extends Controller
             'planter_name' => $cashAdvance->planter_name,
             'planter_code' => $cashAdvance->planter_code,
             'account' => 'Cash Advance #' . $cashAdvance->ca_number,
-            'applied_to' => 'Week ' . $payment->week_no . ' (crop year ' . $cashAdvance->crop_year . ')',
+            'applied_to' => 'Week ' . $payment->week_no . ' (crop year ' . $cashAdvance->crop_year . ')'
+                . ($late ? ': ₱' . number_format($late->unpaid_amount, 2) . ' + late charge ₱' . number_format($late->charge_amount, 2)
+                    . ' (1% x ' . $late->weeks_late . ' week' . ($late->weeks_late > 1 ? 's' : '') . ')' : ''),
             'amount' => (float) $payment->amount,
             'balance_after' => (float) $cashAdvance->balance,
             'reference' => $payment->reference,
@@ -731,6 +774,8 @@ class CashAdvanceController extends Controller
             'schedule.*.week_no' => 'required|string|distinct',
             'schedule.*.due_date' => 'nullable|date',
             'schedule.*.amount' => 'required|numeric|min:0.01',
+            // The advance itself, when it was entered wrong
+            'amount' => 'nullable|numeric|min:0.01',
             // Interest can be changed or waived (0)
             'interest_amount' => 'nullable|numeric|min:0',
             'reason' => 'nullable|string|max:255',
@@ -754,6 +799,8 @@ class CashAdvanceController extends Controller
             'repayable' => $cashAdvance->repayable(),
         ];
 
+        $amountChange = CashAdvanceSchedule::changeAmount($cashAdvance, $data['amount'] ?? $cashAdvance->amount);
+
         // The user may change the balance freely: the weeks' total is what is repaid. Beyond the advance and
         // its interest, the difference is kept as late charges / adjustments (1% per week unpaid, or any change).
         if (array_key_exists('interest_amount', $data) && $data['interest_amount'] !== null) {
@@ -767,8 +814,8 @@ class CashAdvanceController extends Controller
         $cashAdvance->adjustment_amount = ($scheduledCents - $baseCents) / 100;
 
         CashAdvanceSchedule::validate($cashAdvance, $rows);
-        $changed = $before['interest'] != (float) $cashAdvance->interest_amount || $before['adjustment'] != (float) $cashAdvance->adjustment_amount;
-        DB::transaction(function () use ($cashAdvance, $rows, $data, $before, $changed) {
+        $changed = $amountChange || $before['interest'] != (float) $cashAdvance->interest_amount || $before['adjustment'] != (float) $cashAdvance->adjustment_amount;
+        DB::transaction(function () use ($cashAdvance, $rows, $data, $before, $changed, $amountChange) {
             $cashAdvance->save();
             CashAdvanceSchedule::apply($cashAdvance, $rows);
 
@@ -787,7 +834,7 @@ class CashAdvanceController extends Controller
                     'unpaid_amount' => round((float) $data['late']['unpaid'], 2),
                     'weeks_late' => (int) $data['late']['weeks_late'],
                     // What was actually added (the user may have changed the suggested charge before saving)
-                    'charge_amount' => $before['interest'] == (float) $cashAdvance->interest_amount
+                    'charge_amount' => !$amountChange && $before['interest'] == (float) $cashAdvance->interest_amount
                         ? round($cashAdvance->repayable() - $before['repayable'], 2)
                         : round((float) $data['late']['charge'], 2),
                 ]);
@@ -798,15 +845,15 @@ class CashAdvanceController extends Controller
                         . ': ₱' . number_format($before['interest'], 2) . ' → ₱' . number_format((float) $cashAdvance->interest_amount, 2)
                     : null;
                 $cashAdvance->adjustments()->create(array_merge($history, [
-                    'type' => $interestChanged ? 'interest' : 'adjustment',
+                    'type' => $interestChanged && !$amountChange ? 'interest' : 'adjustment',
                     'charge_amount' => round($cashAdvance->repayable() - $before['repayable'], 2),
-                    'reason' => trim(implode(' · ', array_filter([$what, $data['reason'] ?? null]))) ?: null,
+                    'reason' => trim(implode(' · ', array_filter([$amountChange, $what, $data['reason'] ?? null]))) ?: null,
                 ]));
             }
         });
         AuditLog::log('update', 'cash_advances', ($wasWeekly ? 'Updated weekly schedule of' : 'Switched to weekly schedule:') . ' cash advance #' . $cashAdvance->ca_number, [
             'weekly_schedule' => $rows->map(fn ($r) => 'Wk ' . $r['week_no'] . ' = ' . $r['amount'])->implode(', '),
-        ] + ($changed ? [
+        ] + ($amountChange ? ['amount' => $amountChange] : []) + ($changed ? [
             'interest' => $before['interest'] . ' -> ' . $cashAdvance->interest_amount . ((float) $cashAdvance->interest_amount == 0.0 ? ' (waived)' : ''),
             'late_charges_adjustments' => $before['adjustment'] . ' -> ' . $cashAdvance->adjustment_amount,
             'amount_to_repay' => $before['repayable'] . ' -> ' . $cashAdvance->repayable(),
@@ -825,7 +872,7 @@ class CashAdvanceController extends Controller
         if (!$this->canProcessCA()) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
-        abort_unless($payment->cash_advance_id === $cashAdvance->id, 404);
+        abort_unless((int) $payment->cash_advance_id === (int) $cashAdvance->id, 404);
         if (!in_array($cashAdvance->status, ['active', 'completed'])) {
             return response()->json(['message' => 'Payments can only be undone on an active or completed cash advance.'], 422);
         }
@@ -833,6 +880,12 @@ class CashAdvanceController extends Controller
         $info = ['week_no' => $payment->week_no, 'amount' => $payment->amount, 'paid_date' => $payment->paid_date?->format('Y-m-d'), 'reference' => $payment->reference];
 
         DB::transaction(function () use ($cashAdvance, $payment) {
+            // The late charge paid with it goes too
+            if ($late = self::lateChargeOf($cashAdvance, $payment)) {
+                $cashAdvance->deductions()->where('week_no', (string) $payment->week_no)->decrement('amount', $late->charge_amount);
+                $cashAdvance->adjustment_amount = round((float) $cashAdvance->adjustment_amount - $late->charge_amount, 2);
+                $late->delete();
+            }
             $payment->delete();
             $cashAdvance->syncWeeklyBalance();
         });
@@ -847,41 +900,41 @@ class CashAdvanceController extends Controller
     }
 
     /**
-     * Administrators only, any status: removes the cash advance with its weekly schedule,
-     * recorded payments and monthly installments
+     * Anyone who handles cash advances, any status: removes the cash advance with its weekly schedule,
+     * recorded payments, monthly installments and adjustment history. Logged with what was removed.
      */
     public function destroy(Request $request, CashAdvance $cashAdvance)
     {
-        if (!$this->user()->isAdmin()) {
+        if (!$this->canDeleteCA()) {
             AuditLog::log('error', 'cash_advances', 'Unauthorized deletion attempt for #' . $cashAdvance->ca_number);
             if ($request->expectsJson()) {
-                return response()->json(['message' => 'Only administrators can delete cash advances.'], 403);
+                return response()->json(['message' => 'You do not have access to delete cash advances.'], 403);
             }
-            abort(403, 'Only administrators can delete cash advances.');
+            abort(403, 'You do not have access to delete cash advances.');
         }
-
-        // Hauling Liquidity slips keep the Cash Adv. amount they were made with, so list the ones to re-check
-        $slips = $this->haulingSlipsDeducting($cashAdvance);
 
         $caInfo = [
             'ca_number' => $cashAdvance->ca_number,
             'planter' => $cashAdvance->planter_name,
+            'planter_code' => $cashAdvance->planter_code,
+            'crop_year' => $cashAdvance->crop_year,
             'amount' => $cashAdvance->amount,
+            'interest' => $cashAdvance->interest_amount,
             'status' => $cashAdvance->status,
             'balance' => $cashAdvance->balance,
+            'cv_no' => $cashAdvance->cv_no,
+            'check_no' => $cashAdvance->check_no,
             'schedule_weeks' => $cashAdvance->deductions()->pluck('week_no')->implode(', '),
             'payments_removed' => CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->count(),
             'payments_total' => round((float) CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->sum('amount'), 2),
             'installments_removed' => CashAdvanceAmortization::where('cash_advance_id', $cashAdvance->id)->count(),
         ];
-        if ($slips->isNotEmpty()) {
-            $caInfo['hauling_slips_to_check'] = $slips->implode(', ');
-        }
 
         DB::transaction(function () use ($cashAdvance) {
             CashAdvancePayment::where('cash_advance_id', $cashAdvance->id)->delete();
             CashAdvanceDeduction::where('cash_advance_id', $cashAdvance->id)->delete();
             CashAdvanceAmortization::where('cash_advance_id', $cashAdvance->id)->delete();
+            $cashAdvance->adjustments()->delete();
             $cashAdvance->delete();
         });
 
@@ -889,39 +942,13 @@ class CashAdvanceController extends Controller
 
         $message = 'Cash advance #' . $caInfo['ca_number'] . ' deleted with its schedule'
             . ($caInfo['payments_removed'] ? ' and ' . $caInfo['payments_removed'] . ' recorded payment(s)' : '') . '.';
-        $warning = $slips->isNotEmpty()
-            ? 'Hauling Liquidity already deducted a Cash Adv. for this planter on: ' . $slips->implode(', ') . '. Check those slips.'
-            : null;
 
         if ($request->expectsJson()) {
-            return response()->json(['message' => $message, 'warning' => $warning, 'hauling_slips' => $slips->values()]);
+            return response()->json(['message' => $message]);
         }
 
         return redirect()->route('cash-advances.index')
-            ->with('success', $message . ($warning ? ' ' . $warning : ''));
-    }
-
-    /**
-     * Hauling Liquidity slips of the planter in this advance's schedule weeks that carry a Cash Adv. deduction
-     * (only approved / active / completed advances are ever deducted there), e.g. "Wk 3 · CAUAYAN HAULER TLS LIQ. · RJG480"
-     */
-    private function haulingSlipsDeducting(CashAdvance $ca)
-    {
-        $code = ltrim(trim((string) $ca->planter_code), '0');
-        $weeks = $ca->deductions()->pluck('week_no')->all();
-        if ($code === '' || !$weeks || !in_array($ca->status, ['approved', 'active', 'completed'])) {
-            return collect();
-        }
-
-        return HaulingLiquidation::with('hauler:id,name')
-            ->where('crop_year', $ca->crop_year)
-            ->whereIn('week_no', HaulingLiquidation::weekValues($weeks))
-            ->whereHas('items', fn ($q) => $q->where('type', 'less')->where('description', 'Cash Adv.')->where('amount', '>', 0))
-            ->orderBy('week_no')
-            ->get()
-            ->filter(fn ($slip) => ltrim(trim((string) $slip->planter_code), '0') === $code)
-            ->map(fn ($slip) => 'Wk ' . (int) $slip->week_no . ' · ' . ($slip->hauler->name ?? 'Hauler') . ($slip->truck_code ? ' · ' . $slip->truck_code : ''))
-            ->values();
+            ->with('success', $message);
     }
 
     public function settings()

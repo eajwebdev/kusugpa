@@ -3,6 +3,8 @@
 @php
     $money = fn ($v) => number_format((float) $v, 2);
     $vol = fn ($v) => number_format((float) $v, 3);
+    // One price with its unit; lowest-highest when the weeks printed were sold at different prices
+    $priceText = fn ($p, $unit) => !$p ? '-' : ($p['min'] == $p['max'] ? $money($p['min']) . '/' . $unit : $money($p['min']) . '-' . $money($p['max']));
 @endphp
 <!DOCTYPE html>
 <html>
@@ -109,7 +111,7 @@
         }
 
         .sign td {
-            padding-top: 26px;
+            padding-top: 14px;
         }
 
         .line {
@@ -136,6 +138,9 @@
                 <div>DATE ISSUED: {{ $dateIssued }}</div>
                 <div>{{ $planterCount }} PLANTER{{ $planterCount === 1 ? '' : 'S' }}</div>
                 <div>{{ number_format($volumes['quedans']) }} QUEDAN{{ $volumes['quedans'] === 1 ? '' : 'S' }}</div>
+                <div style="font-weight: bold; margin-top: 14px">{{ !empty($boughtWeek) ? 'WEEK BOUGHT ' . $boughtWeek . ' PRICE' : 'PRICE' }}</div>
+                <div>QUEDAN B: {{ $priceText($prices['quedan_b'], 'LKG') }}</div>
+                <div>MOLASSES: {{ $priceText($prices['molasses'], 'MT') }}</div>
             </td>
         </tr>
     </table>
@@ -161,10 +166,13 @@
                 ['SERVICE CHARGE', '', $money($t['service']), ''],
                 ['STORAGE FEE', '', $money($t['storage']), ''],
                 ['TOTAL', '', $money($t['deductions']), 'total'],
+                // Quedan & molasses total - deductions/liens & other charges
+                ['NET PROCEEDS BEFORE TRUCKING ALLOWANCE & PL', '', $money($t['net_before']), 'total'],
             ]],
             ['TRUCKING ALLOWANCE', '', 'AMOUNT', [
                 ['TOTAL NET TRUCKING ALLOWANCE', '', $money($t['trucking']), ''],
-                ['FUEL A/C (PLANTER ACCNT. APPLIED)', '', '(' . $money($t['fuel_ac']) . ')', ''],
+                // Grand total of the Planter Accnt. Applied report: loan + cash advance + others + fuel
+                ['FUEL A/C (PLANTER ACCNT. APPLIED)', '', '(' . $money($t['accounts']) . ')', ''],
                 ['TOTAL TRANSLOADING S.C', '', '(' . $money($t['additional']) . ')', ''],
             ]],
         ];
@@ -205,13 +213,13 @@
     </table>
 
     <!-- Rates used -->
-    <table style="margin-top: 12px; width: 70%">
+    <table style="margin-top: 8px; width: 100%">
         <tr>
             <td colspan="3" style="font-weight: bold">COMPUTATION OF INSURANCE &amp; SERVICE CHARGE</td>
         </tr>
         <tr>
-            <td class="in1" style="width: 34%">INSURANCE</td>
-            <td style="width: 20%">: SUGAR</td>
+            <td class="in1" style="width: 26%">INSURANCE</td>
+            <td style="width: 14%">: SUGAR</td>
             <td>3.00/LKG</td>
         </tr>
         <tr>
@@ -222,12 +230,21 @@
         <tr>
             <td class="in1">SERVICE CHARGE</td>
             <td>: SUGAR</td>
-            <td>8.00/LKG (+7.00/TON, TRANS CODE 06/08/25/36/38)</td>
+            <td>{{ number_format(\App\Services\PlanterProceeds::QUEDAN_B_SERVICE_PER_LKG, 2) }}/LKG (+7.00/NET TON, TRANS CODE 06/08/25/36/38)</td>
         </tr>
         <tr>
             <td></td>
             <td>&nbsp; MOLASSES</td>
             <td>20.00/MT</td>
+        </tr>
+        <tr>
+            <td class="in1">TRANSLOADING S.C</td>
+            <td colspan="2">: {{ $vol($transloadingTons) }} NET TONS x 7.00 = {{ $money($t['additional']) }} (ROUNDED PER VOUCHER)</td>
+        </tr>
+        {{-- The Service Charge column of every Check Voucher of the week, added up --}}
+        <tr>
+            <td class="in1">TOTAL SERVICE CHARGE</td>
+            <td colspan="2">: {{ $money($t['service']) }} + {{ $money($t['additional']) }} = {{ $money($t['service'] + $t['additional']) }}</td>
         </tr>
         <tr>
             <td class="in1">WITHHOLDING TAX</td>
